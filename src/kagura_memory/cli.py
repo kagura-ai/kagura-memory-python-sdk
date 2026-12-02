@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import unicodedata
+import warnings
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from pathlib import Path
@@ -1923,6 +1924,17 @@ def context_update(context_id, display_name, description, summary, usage_guide, 
     )
 
 
+# Printed to stderr when ``context search-config`` is given ``--[no-]llm-selector``
+# (#357): memory-cloud v0.191.0 (#3077) stores the flag with no effect, and a later
+# release removes the argument. The flag is still sent so existing scripts keep
+# working against servers before v0.191.0.
+_LLM_SELECTOR_DEPRECATED_NOTE = (
+    "Note: --llm-selector/--no-llm-selector is deprecated. memory-cloud 0.191.0+ no "
+    "longer runs the recall LLM selector, so the setting has no effect there, and a "
+    "later release refuses it (invalid_argument). It is still sent; stop passing it."
+)
+
+
 @context.command(name="search-config")
 @click.argument("context_id")
 @click.option("--semantic", type=_FloatRange(0.0, 1.0), help="Semantic weight (0.0-1.0)")
@@ -1945,9 +1957,9 @@ def context_update(context_id, display_name, description, summary, usage_guide, 
 @click.option(
     "--llm-selector/--no-llm-selector",
     default=None,
-    help="Let recall send summaries and content to the deployment's judge model to keep "
-    "the results that answer the query. Context owner or workspace owner/admin only "
-    "(server v0.115.0+)",
+    help="Deprecated: no effect on server v0.191.0+, which no longer runs the recall LLM "
+    "selector, and refused once a later server removes it. Still sent when given, with a "
+    "note on stderr (server v0.115.0-v0.190.x: context owner or workspace owner/admin)",
 )
 @click.option(
     "--fusion",
@@ -1980,9 +1992,11 @@ def context_search_config(
     Update search configuration for a context.
 
     Weights must sum to 1.0. The weights and reranker settings need context
-    editor access; --content-chunks and --llm-selector need the context owner
-    or a workspace owner/admin, and where the deployment gates them by plan,
-    the plan's feature and a free slot. --user-facts-lane needs context editor
+    editor access; --content-chunks needs the context owner or a workspace
+    owner/admin, and where the deployment gates it by plan, the plan's
+    feature and a free slot. --llm-selector is deprecated: memory-cloud
+    0.191.0+ stores it with no effect and a later release refuses it.
+    --user-facts-lane needs context editor
     access, or the context owner or a workspace owner/admin while the
     deployment runs the server-side user-fact mark (memory-cloud 0.189.0+).
 
@@ -1992,7 +2006,6 @@ def context_search_config(
       kagura context search-config CTX_UUID --rerank --reranker voyage
       kagura context search-config CTX_UUID --rerank --reranker self_hosted
       kagura context search-config CTX_UUID --content-chunks
-      kagura context search-config CTX_UUID --no-llm-selector
       kagura context search-config CTX_UUID --fusion rrf
       kagura context search-config CTX_UUID --user-facts-lane
     """
@@ -2015,24 +2028,28 @@ def context_search_config(
         raise click.ClickException(
             f"Weights must sum to 1.0 (got {semantic} + {bm25} = {semantic + bm25})"
         )
+    if llm_selector is not None:
+        click.echo(_LLM_SELECTOR_DEPRECATED_NOTE, err=True)
 
-    _run_client_command(
-        lambda client, _: client.update_search_config(
-            context_id=context_id,
-            semantic_weight=semantic,
-            bm25_weight=bm25,
-            fetch_factor=fetch_factor,
-            use_rerank=rerank,
-            reranker_provider=reranker,
-            reranker_model=reranker_model,
-            content_chunks_enabled=content_chunks,
-            llm_selector_enabled=llm_selector,
-            fusion=fusion,
-            user_facts_lane=user_facts_lane,
-        ),
-        context_id=None,
-        needs_context=False,
-    )
+    async def op(client: KaguraClient, _: str) -> dict[str, Any]:
+        # The note above replaces the client's DeprecationWarning (#357).
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            return await client.update_search_config(
+                context_id=context_id,
+                semantic_weight=semantic,
+                bm25_weight=bm25,
+                fetch_factor=fetch_factor,
+                use_rerank=rerank,
+                reranker_provider=reranker,
+                reranker_model=reranker_model,
+                content_chunks_enabled=content_chunks,
+                llm_selector_enabled=llm_selector,
+                fusion=fusion,
+                user_facts_lane=user_facts_lane,
+            )
+
+    _run_client_command(op, context_id=None, needs_context=False)
 
 
 # Keep backward compat: kagura contexts → kagura context list

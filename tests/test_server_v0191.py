@@ -8,12 +8,21 @@ memory-cloud#3019); the workspace memory limit is a ``memories`` quota
 (0.187.0, memory-cloud#3022). From 0.189.0 (memory-cloud#3068) a context
 editor who changes ``user_facts_lane`` while the deployment runs the
 user-fact mark is refused with ``permission_denied`` and ``required_role``.
+
+**0.191.0 (#357, step 1).** The recall LLM selector no longer runs:
+``llm_selector_enabled`` is stored with no effect and a later server release
+removes it. Nothing sends it by default; an explicit value is still sent and
+warns as deprecated (the CLI prints one stderr note instead); replies with and
+without the selector keys parse.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
+import warnings
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -26,6 +35,8 @@ from kagura_memory import (
     KaguraQuotaError,
     ResourceClient,
     RollbackSummary,
+    SearchConfig,
+    ServerFeatures,
     SleepReport,
     SleepReportDetail,
 )
@@ -245,3 +256,186 @@ async def test_editor_changing_user_facts_lane_is_refused_with_the_required_role
     assert sent[0]["params"]["arguments"] == {"context_id": CTX, "user_facts_lane": False}
     assert excinfo.value.code == "permission_denied"
     assert excinfo.value.details["required_role"] == "owner"
+
+
+# ===========================================================================
+# #357: llm_selector_enabled is deprecated (memory-cloud v0.191.0, #3077)
+# ===========================================================================
+
+# memory-cloud v0.191.0's MCP update_search_config ``config``: the stored flag is
+# still reported, ``llm_selector_effective`` is always false.
+_V0191_CONFIG = {
+    "semantic_weight": 0.6,
+    "bm25_weight": 0.4,
+    "fetch_factor": 3,
+    "use_rerank": False,
+    "reranker_provider": "voyage",
+    "reranker_model": "rerank-2",
+    "reinforce_enabled": True,
+    "reinforce_max_boost": 0.15,
+    "reinforce_require_host_arbitration": False,
+    "routing_mode": "off",
+    "fusion": "auto",
+    "fusion_effective": "weighted",
+    "content_chunks_enabled": False,
+    "content_chunks_effective": False,
+    "llm_selector_enabled": True,
+    "llm_selector_effective": False,
+    "user_facts_lane": False,
+}
+_V0191_REPLY = {
+    "status": "success",
+    "message": "Search configuration updated.",
+    "context_id": CTX,
+    "config": _V0191_CONFIG,
+}
+
+
+@pytest.mark.asyncio
+async def test_update_search_config_sends_no_selector_flag_by_default() -> None:
+    """Nothing the SDK sends by default carries the field, and nothing warns."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        _, arguments = await _run(
+            _V0191_REPLY, lambda c: c.update_search_config(CTX, use_rerank=True, fusion="rrf")
+        )
+    assert arguments == {"context_id": CTX, "use_rerank": True, "fusion": "rrf"}
+    assert "llm_selector_enabled" not in arguments
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [True, False], ids=["on", "off"])
+async def test_update_search_config_warns_and_still_sends_the_selector_flag(value: bool) -> None:
+    """Step 1 of #357: an explicit value warns as deprecated and is still sent."""
+    with pytest.warns(DeprecationWarning, match="v0.191.0") as record:
+        result, arguments = await _run(
+            _V0191_REPLY, lambda c: c.update_search_config(CTX, llm_selector_enabled=value)
+        )
+    assert arguments == {"context_id": CTX, "llm_selector_enabled": value}
+    assert result["config"]["llm_selector_effective"] is False
+    # stacklevel=2 points at the caller, not at the SDK.
+    assert record[0].filename == __file__
+
+
+def test_update_search_config_keeps_the_selector_argument_for_now() -> None:
+    param = inspect.signature(KaguraClient.update_search_config).parameters["llm_selector_enabled"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is None
+
+
+def test_search_config_reads_the_v0191_selector_fields() -> None:
+    """REST v0.191.0: limit null, in_use 0, reason permission or null, effective false."""
+    config = SearchConfig.model_validate(
+        {
+            **_V0191_CONFIG,
+            "llm_selector_limit": None,
+            "llm_selector_in_use": 0,
+            "llm_selector_disabled_reason": "permission",
+            "llm_selector_can_change": False,
+        }
+    )
+    assert config.llm_selector_enabled is True
+    assert config.llm_selector_effective is False
+    assert config.llm_selector_limit is None
+    assert config.llm_selector_in_use == 0
+    assert config.llm_selector_disabled_reason == "permission"
+
+
+def test_search_config_without_the_selector_fields() -> None:
+    """A later server drops the fields: the model reads None, nothing fails."""
+    sent = {k: v for k, v in _V0191_CONFIG.items() if not k.startswith("llm_selector")}
+    config = SearchConfig.model_validate(sent)
+    assert config.llm_selector_enabled is None
+    assert config.llm_selector_effective is None
+    assert config.fusion == "auto"
+
+
+@pytest.mark.parametrize(
+    ("features", "expected"),
+    [({"llm_selector_require_plan": False}, False), ({}, False)],
+    ids=["v0191-always-false", "removed"],
+)
+def test_server_features_selector_flag(features: dict, expected: bool) -> None:
+    flags = ServerFeatures.model_validate({"reranking": True, **features})
+    assert flags.llm_selector_require_plan is expected
+    assert "llm_selector_require_plan" not in (flags.model_extra or {})
+
+
+@pytest.mark.asyncio
+async def test_recall_without_selector_keys_passes_through() -> None:
+    """v0.191.0 never sends ``selector`` or ``spans``; the reply is returned as sent."""
+    reply = {
+        "status": "success",
+        "results": [{"memory_id": "m1", "summary": "s", "type": "note", "score": 0.5}],
+        "count": 1,
+        "context_id": CTX,
+    }
+    result, _ = await _run(reply, lambda c: c.recall(context_id=CTX, query="q"))
+    assert "selector" not in result
+    assert "spans" not in result["results"][0]
+
+
+def _mock_cli_client(mock_client_cls: Any, mock_config: Any) -> AsyncMock:
+    mock_config.return_value = {"api_key": "key", "mcp_url": "https://test.com/mcp"}
+    mock_client = AsyncMock()
+    mock_client.update_search_config.return_value = _V0191_REPLY
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+    mock_client_cls.return_value = mock_client
+    return mock_client
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected"), [("--llm-selector", True), ("--no-llm-selector", False)]
+)
+@patch("kagura_memory.cli.load_config")
+@patch("kagura_memory.cli.KaguraClient")
+def test_cli_selector_flag_prints_one_note_and_is_still_sent(
+    mock_client_cls: Any, mock_config: Any, flag: str, expected: bool
+) -> None:
+    mock_client = _mock_cli_client(mock_client_cls, mock_config)
+    result = CliRunner().invoke(main, ["context", "search-config", CTX, flag])
+    assert result.exit_code == 0, result.output
+    assert mock_client.update_search_config.await_args.kwargs["llm_selector_enabled"] is expected
+    assert result.stderr.count("--llm-selector/--no-llm-selector is deprecated") == 1
+    assert "0.191.0" in result.stderr
+    assert json.loads(result.stdout)["config"]["llm_selector_effective"] is False
+
+
+@patch("kagura_memory.cli.load_config")
+@patch("kagura_memory.cli.KaguraClient")
+def test_cli_without_the_selector_flag_sends_none_and_prints_no_note(
+    mock_client_cls: Any, mock_config: Any
+) -> None:
+    mock_client = _mock_cli_client(mock_client_cls, mock_config)
+    result = CliRunner().invoke(main, ["context", "search-config", CTX, "--fusion", "rrf"])
+    assert result.exit_code == 0, result.output
+    assert mock_client.update_search_config.await_args.kwargs["llm_selector_enabled"] is None
+    assert "deprecated" not in result.stderr
+
+
+def test_cli_selector_flag_warns_once_without_the_client_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real client's DeprecationWarning is replaced by the CLI's stderr note."""
+    sent: list[dict[str, Any]] = []
+    client = _wire_client(_V0191_REPLY, sent)
+    monkeypatch.setattr("kagura_memory.cli.KaguraClient", lambda **_kwargs: client)
+    monkeypatch.setattr(
+        "kagura_memory.cli.load_config",
+        lambda: {"api_key": "key", "mcp_url": "https://test.com/mcp"},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        result = CliRunner().invoke(main, ["context", "search-config", CTX, "--llm-selector"])
+    assert result.exit_code == 0, result.output
+    assert sent[0]["params"]["arguments"] == {"context_id": CTX, "llm_selector_enabled": True}
+    assert result.stderr.count("deprecated") == 1
+
+
+def test_cli_search_config_help_marks_the_selector_deprecated() -> None:
+    result = CliRunner().invoke(main, ["context", "search-config", "--help"])
+    assert result.exit_code == 0, result.output
+    help_text = " ".join(result.output.split())
+    assert "--llm-selector / --no-llm-selector Deprecated" in help_text
+    assert "CTX_UUID --no-llm-selector" not in help_text

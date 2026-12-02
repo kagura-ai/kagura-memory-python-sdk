@@ -117,6 +117,9 @@ _STALE_PHRASES = [
     "up to two ``fact`` memories",
     "up to two of its ``fact`` memories",
     "Same role as the weights (context editor or above)",
+    # #357: memory-cloud v0.191.0 (#3077) no longer runs the recall LLM selector.
+    "--content-chunks --no-llm-selector",
+    "``llm_selector`` (where the deployment gates it by plan)",
 ]
 
 
@@ -356,6 +359,13 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
         (RollbackSummary, ["supersede_links_reversed", "#3020"]),
         (IndexerStatusResponse, ["pending_events", "#3038"]),
         (SleepReport, ["budget_limited_phases", "#3019"]),
+        # #357: the recall LLM selector is gone from memory-cloud v0.191.0 (#3077).
+        (
+            KaguraClient.update_search_config,
+            ["Deprecated", "DeprecationWarning", "v0.191.0", "#3077", "invalid_argument"],
+        ),
+        (KaguraClient.recall, ["#3077", "v0.191.0"]),
+        (SearchConfig, ["Deprecated", "#357", "v0.191.0"]),
         # #350: list_workspaces and list_contexts(workspace_id) (memory-cloud v0.177.0, #2972).
         (
             KaguraClient.list_workspaces,

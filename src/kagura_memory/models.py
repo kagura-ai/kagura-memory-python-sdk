@@ -75,8 +75,10 @@ class ServerFeatures(BaseModel):
     # Content chunk vectors are a plan feature with a per-plan context cap
     # (CONTENT_CHUNKS_REQUIRE_PLAN; #2103, v0.113.0+; off by default).
     content_chunks_require_plan: bool = False
-    # The recall LLM selector is a plan feature with a per-plan context cap
-    # (LLM_SELECTOR_REQUIRE_PLAN; #2144, v0.115.0+; off by default).
+    # Deprecated (#357): the recall LLM selector was a plan feature with a
+    # per-plan context cap (LLM_SELECTOR_REQUIRE_PLAN; #2144, v0.115.0+; off by
+    # default). From v0.191.0 (#3077) the selector never runs and the flag is
+    # always false; a later server release drops it, which reads False here.
     llm_selector_require_plan: bool = False
 
 
@@ -178,10 +180,11 @@ class UsageInfo(BaseModel):
 class SearchConfig(BaseModel):
     """Hybrid search configuration for a context.
 
-    The content-chunk, LLM-selector and fusion fields are ``None`` when the
-    reply did not carry them — a server older than the field, or a surface
-    that does not send it. At memory-cloud v0.142.0 :meth:`KaguraClient.get_context_info`
-    sends ``llm_selector_enabled`` / ``llm_selector_effective`` only;
+    The content-chunk, (deprecated) LLM-selector and fusion fields are
+    ``None`` when the reply did not carry them — a server older than the
+    field, or a surface that does not send it. At memory-cloud v0.142.0
+    :meth:`KaguraClient.get_context_info` sends ``llm_selector_enabled`` /
+    ``llm_selector_effective`` only;
     :meth:`KaguraClient.update_search_config` returns both ``*_enabled`` /
     ``*_effective`` pairs in its ``config``; the REST ``GET
     /api/v1/contexts/{id}/search-config`` route (not wrapped) carries every
@@ -232,17 +235,28 @@ class SearchConfig(BaseModel):
             their chunks (v0.112.0+); 0 while the flag is off.
         embedding_provider: Where content goes with chunks on (``openai`` /
             ``self_hosted``).
-        llm_selector_enabled: The stored recall LLM-selector opt-in
-            (v0.115.0+, #2144): an MCP :meth:`KaguraClient.recall` may send
-            the context's summaries and attached content to the deployment's
-            judge model.
-        llm_selector_effective: Whether recall acts on it (the plan, where
-            the deployment gates it).
-        llm_selector_limit: The plan's ``max_llm_selector_contexts``;
-            ``None`` when not gated by plan.
-        llm_selector_in_use: Contexts of the workspace with the selector on.
-        llm_selector_disabled_reason: ``plan``, ``cap`` or ``permission``.
-        llm_selector_can_change: Whether the caller may change it.
+        llm_selector_enabled: Deprecated (#357). The stored recall
+            LLM-selector opt-in (v0.115.0+, #2144): before v0.191.0 an MCP
+            :meth:`KaguraClient.recall` could send the context's summaries
+            and attached content to the deployment's judge model. From
+            v0.191.0 (#3077) it is still stored and reported but has no
+            effect, and a later server release drops it (``None`` then).
+        llm_selector_effective: Deprecated. Whether recall acts on the flag
+            (the plan, where the deployment gated it); always ``False`` from
+            v0.191.0.
+        llm_selector_limit: Deprecated. The plan's
+            ``max_llm_selector_contexts``; ``None`` when not gated by plan,
+            and always ``None`` from v0.191.0 (REST).
+        llm_selector_in_use: Deprecated. Contexts of the workspace with the
+            selector on; always 0 from v0.191.0 (REST).
+        llm_selector_disabled_reason: Deprecated. ``plan``, ``cap`` or
+            ``permission``; from v0.191.0 only ``permission`` or ``None``.
+        llm_selector_can_change: Deprecated. Whether the caller may change
+            it.
+
+    The six ``llm_selector_*`` fields stay readable for servers that still
+    send them and read ``None`` from one that does not; this SDK removes them
+    in a later release (#357).
     """
 
     model_config = ConfigDict(extra="ignore")

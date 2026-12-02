@@ -974,7 +974,7 @@ kagura update-memory -m "memory-uuid" --details '{"location": {"lat": 35.68, "lo
 kagura update-memory -m "memory-uuid" --location "35.68,139.76,Tokyo HQ" --merge-details
 kagura update-memory -m "memory-uuid" --add-tag status:done --remove-tag status:open \
   --details-patch '{"status": "done", "assignee": null}' --expected-version 3   # v0.140.0+ / v0.113.0+
-kagura context search-config <context-id> --content-chunks --no-llm-selector   # owner/admin only (v0.110.0+ / v0.115.0+)
+kagura context search-config <context-id> --content-chunks   # owner/admin only (v0.110.0+)
 kagura contexts                                     # one page; on v0.82.0+ a stderr line names the next --cursor
 kagura context list --name-contains auth --summary   # server v0.73.0+; --details, --stats
 kagura context list --limit 50 --cursor 50          # server v0.82.0+; a cut page names next_cursor on stderr
@@ -1467,7 +1467,7 @@ scope the server lists, `memory:admin` and `memory:delete` included.
 | Account workspaces (list_workspaces — role, current, usable) | `KaguraClient` | MCP | API Key |
 | Workspace (get_usage) | `KaguraClient` | MCP | API Key |
 | Workspace operation history (list_operation_history — owner/admin, Pro/Max) | `WorkspaceClient` | REST API | Web session |
-| Search config (update_search_config, incl. `content_chunks_enabled` / `llm_selector_enabled` / `fusion` / `user_facts_lane`) | `KaguraClient` | MCP | API Key |
+| Search config (update_search_config, incl. `content_chunks_enabled` / `fusion` / `user_facts_lane`; `llm_selector_enabled` is deprecated, no effect on memory-cloud 0.191.0+) | `KaguraClient` | MCP | API Key |
 | Server info (get_server_info — version, deployment feature flags, `search_defaults`, `terms_version`) | `KaguraClient` | REST | None (public endpoint) |
 | Embedding status (get_embedding_status) | `KaguraClient` | REST | API Key |
 | Memory stats (get_memory_stats) | `KaguraClient` | REST | API Key |
