@@ -916,10 +916,14 @@ async def test_update_search_config_omits_the_toggles_by_default() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", [True, False], ids=["on", "off"])
 async def test_update_search_config_sends_the_toggles(value: bool) -> None:
-    """``False`` turns a setting off, so it goes on the wire like ``True``."""
-    result, arguments = await _search_config(
-        content_chunks_enabled=value, llm_selector_enabled=value
-    )
+    """``False`` turns a setting off, so it goes on the wire like ``True``.
+
+    ``llm_selector_enabled`` is deprecated (#357) but still sent when given.
+    """
+    with pytest.warns(DeprecationWarning, match="llm_selector_enabled"):
+        result, arguments = await _search_config(
+            content_chunks_enabled=value, llm_selector_enabled=value
+        )
     assert arguments == {
         "context_id": CTX,
         "content_chunks_enabled": value,

@@ -49,7 +49,8 @@ class ServerFeatures(BaseModel):
     allows. Every flag defaults to ``False``, which also stands for "not
     reported": a server older than a flag omits it. Flags newer than this SDK
     are kept, not dropped — read them from ``model_extra``. The typed flags are
-    the ones memory-cloud v0.141.0 sends.
+    the ones memory-cloud v0.141.0 sends plus ``user_fact_mark_require_plan``
+    (v0.190.0).
     """
 
     model_config = ConfigDict(extra="allow")
@@ -75,9 +76,15 @@ class ServerFeatures(BaseModel):
     # Content chunk vectors are a plan feature with a per-plan context cap
     # (CONTENT_CHUNKS_REQUIRE_PLAN; #2103, v0.113.0+; off by default).
     content_chunks_require_plan: bool = False
-    # The recall LLM selector is a plan feature with a per-plan context cap
-    # (LLM_SELECTOR_REQUIRE_PLAN; #2144, v0.115.0+; off by default).
+    # Deprecated (#357): the recall LLM selector was a plan feature with a
+    # per-plan context cap (LLM_SELECTOR_REQUIRE_PLAN; #2144, v0.115.0+; off by
+    # default). From v0.191.0 (#3077) the selector never runs and the flag is
+    # always false; a later server release drops it, which reads False here.
     llm_selector_require_plan: bool = False
+    # The user-fact mark is a plan feature (USER_FACT_MARK_REQUIRE_PLAN; #3076,
+    # v0.190.0+; off by default): only workspaces whose plan has
+    # ``user_fact_mark`` are judged. Nothing is refused for a plan without it.
+    user_fact_mark_require_plan: bool = False
 
 
 class ServerInfo(BaseModel):
@@ -178,17 +185,19 @@ class UsageInfo(BaseModel):
 class SearchConfig(BaseModel):
     """Hybrid search configuration for a context.
 
-    The content-chunk, LLM-selector and fusion fields are ``None`` when the
-    reply did not carry them — a server older than the field, or a surface
-    that does not send it. At memory-cloud v0.142.0 :meth:`KaguraClient.get_context_info`
-    sends ``llm_selector_enabled`` / ``llm_selector_effective`` only;
+    The content-chunk, (deprecated) LLM-selector and fusion fields are
+    ``None`` when the reply did not carry them — a server older than the
+    field, or a surface that does not send it. At memory-cloud v0.142.0
+    :meth:`KaguraClient.get_context_info` sends ``llm_selector_enabled`` /
+    ``llm_selector_effective`` only;
     :meth:`KaguraClient.update_search_config` returns both ``*_enabled`` /
     ``*_effective`` pairs in its ``config``; the REST ``GET
     /api/v1/contexts/{id}/search-config`` route (not wrapped) carries every
     field. From memory-cloud v0.178.0 (#2980) both MCP replies also carry
     ``fusion`` and ``fusion_effective``, and from v0.184.0 (#3014) every
-    search-config payload carries ``user_facts_lane``. Fields newer than this
-    SDK are ignored.
+    search-config payload carries ``user_facts_lane``; from v0.190.0 (#3076)
+    they carry ``user_fact_mark_state`` when the server could determine it.
+    Fields newer than this SDK are ignored.
 
     Attributes:
         fusion: The stored hybrid fusion choice (memory-cloud v0.178.0+,
@@ -203,9 +212,31 @@ class SearchConfig(BaseModel):
             echoing a resolved value would pin it and drop ``auto``.
         user_facts_lane: The stored user facts lane switch (memory-cloud
             v0.184.0+, #3014; off by default): a recall of this context also
-            returns up to two of its ``fact`` memories about the user under
-            ``user_facts``, apart from ``results``. ``None`` from an older
-            server or a surface that does not send it.
+            returns up to two memories about the user under ``user_facts``,
+            apart from ``results``: its ``fact`` memories and, where the
+            deployment runs the server-side user-fact mark (memory-cloud
+            v0.189.0+, #3068; off by default), memories of any ``type`` that
+            the reader (or an account linked to the reader's) wrote and the
+            server judged to be about the user. While
+            the deployment runs the mark (``user_fact_mark_state`` ``on`` or
+            ``plan``), changing it takes the context owner or a
+            workspace owner/admin. ``None`` from an older server or a surface
+            that does not send it.
+        user_fact_mark_state: Whether the server-side user-fact mark runs
+            for the context's workspace (memory-cloud v0.190.0+, #3076),
+            whatever ``user_facts_lane`` says: ``off`` (the deployment does
+            not run the mark), ``on`` (memories of the context are judged
+            while ``user_facts_lane`` is on, within the deployment's daily
+            cap) or ``plan`` (the deployment runs the mark as a plan feature
+            and the workspace's plan does not include it: the lane returns
+            ``fact`` memories only and no memory text is sent to the judge
+            model). It explains why ``user_facts`` holds only ``fact`` rows.
+            The owner rule for changing ``user_facts_lane`` follows the
+            deployment, not the plan: it holds under ``plan`` too.
+            Computed by the server and never sent: no argument sets it. A
+            plain ``str``, so a newer value passes; ``None`` from an older
+            server, and when the server could not determine it (the MCP
+            replies then leave the key out, REST sends ``null``).
         content_chunks_enabled: The stored opt-in (memory-cloud v0.110.0+,
             #2015): long ``content`` (1,500+ characters) is embedded as chunk
             vectors, so memory content — not only summaries — goes to the
@@ -226,17 +257,28 @@ class SearchConfig(BaseModel):
             their chunks (v0.112.0+); 0 while the flag is off.
         embedding_provider: Where content goes with chunks on (``openai`` /
             ``self_hosted``).
-        llm_selector_enabled: The stored recall LLM-selector opt-in
-            (v0.115.0+, #2144): an MCP :meth:`KaguraClient.recall` may send
-            the context's summaries and attached content to the deployment's
-            judge model.
-        llm_selector_effective: Whether recall acts on it (the plan, where
-            the deployment gates it).
-        llm_selector_limit: The plan's ``max_llm_selector_contexts``;
-            ``None`` when not gated by plan.
-        llm_selector_in_use: Contexts of the workspace with the selector on.
-        llm_selector_disabled_reason: ``plan``, ``cap`` or ``permission``.
-        llm_selector_can_change: Whether the caller may change it.
+        llm_selector_enabled: Deprecated (#357). The stored recall
+            LLM-selector opt-in (v0.115.0+, #2144): before v0.191.0 an MCP
+            :meth:`KaguraClient.recall` could send the context's summaries
+            and attached content to the deployment's judge model. From
+            v0.191.0 (#3077) it is still stored and reported but has no
+            effect, and a later server release drops it (``None`` then).
+        llm_selector_effective: Deprecated. Whether recall acts on the flag
+            (the plan, where the deployment gated it); always ``False`` from
+            v0.191.0.
+        llm_selector_limit: Deprecated. The plan's
+            ``max_llm_selector_contexts``; ``None`` when not gated by plan,
+            and always ``None`` from v0.191.0 (REST).
+        llm_selector_in_use: Deprecated. Contexts of the workspace with the
+            selector on; always 0 from v0.191.0 (REST).
+        llm_selector_disabled_reason: Deprecated. ``plan``, ``cap`` or
+            ``permission``; from v0.191.0 only ``permission`` or ``None``.
+        llm_selector_can_change: Deprecated. Whether the caller may change
+            it.
+
+    The six ``llm_selector_*`` fields stay readable for servers that still
+    send them and read ``None`` from one that does not; this SDK removes them
+    in a later release (#357).
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -265,6 +307,7 @@ class SearchConfig(BaseModel):
     fusion: str | None = None
     fusion_effective: str | None = None
     user_facts_lane: bool | None = None
+    user_fact_mark_state: str | None = None
 
 
 class ContextDetail(BaseModel):
@@ -967,11 +1010,18 @@ class IndexerStatusResponse(BaseModel):
     ``state`` is ``None`` when the indexer has never run for this resource
     (the endpoint still returns 200 in that case). A 404 means the resource
     slug does not exist in the caller's workspace.
+
+    ``pending_events`` (memory-cloud v0.186.0+, #3038) counts the resource's
+    events the indexer has not applied yet: those after
+    ``state.last_offset``, or all of them when ``state`` is ``None``; 0 once
+    the indexer has caught up. ``None`` from an older server, or when the
+    server has no resource row for the slug (``recent_events`` is then empty).
     """
 
     resource_id: str
     state: IndexerState | None = None
     recent_events: list[ResourceEventItem] = Field(default_factory=list)
+    pending_events: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1014,6 +1064,11 @@ class SleepReport(BaseModel):
     ``source`` (memory-cloud v0.138.0+, #2219) is ``"sleep"`` or
     ``"analysis"`` (see :data:`SleepReportSource`); ``None`` on older
     servers. Typed ``str`` for forward compatibility.
+    ``budget_limited_phases`` (memory-cloud v0.186.0+, #3019) maps each phase
+    that ran short of its budget to ``"skipped"`` or ``"cut"`` (plain
+    ``str``); ``{}`` when none did, ``None`` on older servers. The server
+    derives it when the report is read, so it is set on reports written
+    before v0.186.0 too.
     """
 
     report_id: str
@@ -1029,6 +1084,7 @@ class SleepReport(BaseModel):
     llm_tokens_used: int
     llm_call_failures: int | None = None
     source: str | None = None
+    budget_limited_phases: dict[str, str] | None = None
 
 
 class SleepAction(BaseModel):
@@ -1038,7 +1094,9 @@ class SleepAction(BaseModel):
     new types over time. Known ``action_type`` values include ``create_edge``,
     ``merge``, ``update_importance``, ``promote``, ``archive``, ``flag`` and
     ``index_related`` (memory-cloud v0.153.0+, #2728: an entry of the opt-in
-    Sleep related index, undone by ``rollback_sleep_run``).
+    Sleep related index, undone by ``rollback_sleep_run``) and
+    ``apply_supersede`` (v0.188.0+, #3020: a verified supersede suggestion
+    turned into a link, undone by ``rollback_sleep_run``).
     ``details`` is a generic dict whose shape depends on ``action_type``.
 
     An action too large for its page (memory-cloud v0.82.0+, #1743) comes
@@ -1111,6 +1169,14 @@ class RollbackSummary(BaseModel):
     counts the ``index_related`` actions of the opt-in Sleep related index
     (``SLEEP_RELATED_INDEX_ENABLED``) that were undone; the server sends it
     only when at least one was, so it reads 0 otherwise.
+    ``supersede_links_reversed`` / ``supersede_links_kept`` /
+    ``supersede_candidates_restored`` (server v0.188.0+, #3020) count the
+    ``apply_supersede`` actions of a run that turned verified supersede
+    suggestions into links (the deployment switch
+    ``sleep_supersede_apply_enabled``, off by default): links removed (or the
+    edge they retyped put back), links left standing, and suggestions
+    restored. The server sends them only for a run with such actions, so
+    they read 0 otherwise.
     Failed undo steps are listed in ``errors``.
     """
 
@@ -1125,6 +1191,9 @@ class RollbackSummary(BaseModel):
     chunks_requeued: int = 0
     points_requeued: int = 0
     related_indexes_reverted: int = 0
+    supersede_links_reversed: int = 0
+    supersede_links_kept: int = 0
+    supersede_candidates_restored: int = 0
     errors: list[str] = Field(default_factory=list)
 
 

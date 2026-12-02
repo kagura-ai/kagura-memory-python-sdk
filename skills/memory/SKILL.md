@@ -122,6 +122,10 @@ Search options:
   take it as `-m`) and `scope`. An optional `lint` list (`[{code, hint}]`, e.g.
   `summary_short`, `no_tags`) means the memory was stored but will recall
   poorly — offer an `update-memory` with a better summary or tags.
+  `user_fact_type` (memory-cloud 0.189.0+) means the summary states something
+  about the user but the type is none of `fact`, `preference`, `event`, `time`,
+  `feedback`, `decision` and `needs-decision` (guardrails never get it): offer
+  to retype it. A newer server may send other codes; show their `hint`.
 - `recall` → `confidence` (read `confidence.level` first: `none` / `low` means
   probably not stored), `results` (ranked; each carries `memory_id` and
   `summary`) and `count`. Optional keys are absent when they do not apply:
@@ -133,8 +137,10 @@ Search options:
   means "search impaired", not "nothing stored" — retry later. `user_facts`
   (memory-cloud 0.184.0+, only when the context's user facts lane is on:
   `kagura context search-config <ctx> --user-facts-lane`) lists up to two
-  `fact` memories about the user that are not in `results`; weigh them when
-  answering. Absent when the lane did not run; stderr lists them too.
+  memories about the user that are not in `results`: `fact` memories and,
+  where the deployment runs the server-side user-fact mark (0.189.0+), memories
+  of any type judged to be about the user, so do not rely on `type`; weigh
+  them when answering. Absent when the lane did not run; stderr lists them too.
 - `reference` → the memory under `memory` (`summary`, `content`, `details`, …).
   On memory-cloud 0.78.0+ a large memory comes back bounded (about 20,000
   characters by default): check `content_truncated` / `content_omitted` /

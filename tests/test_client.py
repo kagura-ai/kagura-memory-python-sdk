@@ -3840,9 +3840,13 @@ async def test_get_server_info_exposes_v0141_features_and_search_defaults():
         mock_get.return_value = _server_info_response(payload)
         result = await client.get_server_info()
 
-    assert set(ServerFeatures.model_fields) == set(_V0141_FEATURES)
+    # #358: one flag typed since v0.141.0 (memory-cloud v0.190.0, #3076).
+    assert set(ServerFeatures.model_fields) == {*_V0141_FEATURES, "user_fact_mark_require_plan"}
     assert result.features.model_extra == {}
-    assert result.features.model_dump() == _V0141_FEATURES
+    assert result.features.model_dump() == {
+        **_V0141_FEATURES,
+        "user_fact_mark_require_plan": False,
+    }
     assert result.features.content_chunks_require_plan is True
     assert result.search_defaults == _V0141_SEARCH_DEFAULTS
     assert result.search_defaults["content_chunks_enabled"] is True

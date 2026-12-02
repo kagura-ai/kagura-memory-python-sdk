@@ -19,9 +19,12 @@ import pytest
 from kagura_memory import (
     AgentsClient,
     FilesClient,
+    IndexerStatusResponse,
     KaguraClient,
     ResourceClient,
+    RollbackSummary,
     SearchConfig,
+    SleepReport,
     TagInfo,
     WorkspaceClient,
 )
@@ -108,6 +111,17 @@ _STALE_PHRASES = [
     "Checked against memory-cloud up to **v0.178.0**",
     # #354: the SDK is checked against memory-cloud v0.184.0.
     "Checked against memory-cloud up to **v0.182.0**",
+    # #356-#358: the SDK is checked against memory-cloud v0.191.0.
+    "Checked against memory-cloud up to **v0.184.0**",
+    # #356: from memory-cloud v0.189.0 (#3068) the user facts lane may return rows of
+    # any type, and changing it takes the owner while the user-fact mark runs.
+    "found no fact to add",
+    "up to two ``fact`` memories",
+    "up to two of its ``fact`` memories",
+    "Same role as the weights (context editor or above)",
+    # #357: memory-cloud v0.191.0 (#3077) no longer runs the recall LLM selector.
+    "--content-chunks --no-llm-selector",
+    "``llm_selector`` (where the deployment gates it by plan)",
 ]
 
 
@@ -335,6 +349,29 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
             ["user_facts_lane", "v0.184.0", "#3014", "invalid_argument"],
         ),
         (SearchConfig, ["user_facts_lane", "v0.184.0", "#3014"]),
+        # #356: memory-cloud v0.186.0-v0.189.0.
+        (KaguraClient.recall, ["#3068", "v0.189.0", "#3020", "v0.188.0"]),
+        (KaguraClient.reference, ["search_index", "#3033", "``retrying``"]),
+        (
+            KaguraClient.update_search_config,
+            ["#3068", "required_role", "AUTH-101", "user-fact mark"],
+        ),
+        (KaguraClient.remember, ["``user_fact_type``", "``event_date_mismatch``", "#3068"]),
+        (SearchConfig, ["#3068", "v0.189.0"]),
+        (RollbackSummary, ["supersede_links_reversed", "#3020"]),
+        (IndexerStatusResponse, ["pending_events", "#3038"]),
+        (SleepReport, ["budget_limited_phases", "#3019"]),
+        # #357: the recall LLM selector is gone from memory-cloud v0.191.0 (#3077).
+        (
+            KaguraClient.update_search_config,
+            ["Deprecated", "DeprecationWarning", "v0.191.0", "#3077", "invalid_argument"],
+        ),
+        (KaguraClient.recall, ["#3077", "v0.191.0"]),
+        (SearchConfig, ["Deprecated", "#357", "v0.191.0"]),
+        # #358: the user-fact mark state (memory-cloud v0.190.0, #3076).
+        (SearchConfig, ["user_fact_mark_state", "``plan``", "v0.190.0", "#3076"]),
+        (KaguraClient.update_search_config, ["user_fact_mark_state", "#3076"]),
+        (KaguraClient.recall, ["user_fact_mark_state"]),
         # #350: list_workspaces and list_contexts(workspace_id) (memory-cloud v0.177.0, #2972).
         (
             KaguraClient.list_workspaces,
@@ -597,6 +634,39 @@ def test_compat_0_51_section() -> None:
     for issue in ("3009", "3010", "3013", "3014", "3015"):
         assert f"memory-cloud/issues/{issue})" in section, f"the section lacks memory-cloud#{issue}"
     for term in ("user_facts_lane", "invalid_argument", "services", "No call was made"):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_52_section() -> None:
+    """#356-#358: the 0.52.0 section names its ceiling (memory-cloud v0.191.0) and floors."""
+    section = _compat_sections()["0.52.0"]
+    assert _ceiling(section) == "0.191.0"
+    floors = _min_line(section)
+    for floor in (
+        "0.186.0 `IndexerStatusResponse.pending_events`",
+        "`SleepReport.budget_limited_phases`",
+        "0.188.0 the `RollbackSummary` counters",
+        "0.190.0 `SearchConfig.user_fact_mark_state`",
+        "`ServerFeatures.user_fact_mark_require_plan`",
+        "Deprecated: `update_search_config(llm_selector_enabled=)`",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    issues = re.findall(r"kagura-memory-python-sdk/issues/(\d+)", section)
+    for issue in ("356", "357", "358"):
+        assert issue in issues, f"the 0.52.0 section does not link SDK #{issue}"
+    for issue in ("3019", "3020", "3022", "3033", "3038", "3060", "3068", "3075", "3076", "3077"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks memory-cloud#{issue}"
+    for term in (
+        "DeprecationWarning",
+        "invalid_argument",
+        "user_fact_mark_state",
+        "required_role",
+        "Retry-After: 1",
+        "No call was made",
+    ):
         assert term in section, f"the section lacks {term!r}"
     assert "**How this was checked.**" in section
     assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
