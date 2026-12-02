@@ -1163,12 +1163,15 @@ class KaguraClient:
               #3068; off by default), also memories of any ``type`` that the
               caller (or an account linked to the caller's) wrote and the
               server judged to be about the user, so do not assume ``type ==
-              "fact"`` on a row; ``fact`` rows still go to every reader. A
-              row carries ``content`` under the rule ``full`` sets for
-              ``results``. Present, possibly empty, when the lane ran; absent
-              (not ``None``, not ``[]``) when it did not: the switch is off,
-              ``filters`` has ``type``, ``order="date"``, ``context_ids``, a
-              ``degraded`` recall, an error in the lane, or an older server.
+              "fact"`` on a row; ``fact`` rows still go to every reader. The
+              context's ``user_fact_mark_state`` (v0.190.0+, #3076; see
+              :class:`~kagura_memory.models.SearchConfig`) says whether the
+              mark runs for its workspace. A row carries ``content`` under
+              the rule ``full`` sets for ``results``. Present, possibly
+              empty, when the lane ran; absent (not ``None``, not ``[]``)
+              when it did not: the switch is off, ``filters`` has ``type``,
+              ``order="date"``, ``context_ids``, a ``degraded`` recall, an
+              error in the lane, or an older server.
               Passed through as sent, never merged into ``results``.
             - Per result, ``folded`` (v0.114.0+, #2123): ``{count,
               memory_ids}`` — judge-verified older versions of the same fact,
@@ -4562,7 +4565,15 @@ class KaguraClient:
             effective one, before writing it back: echoing an effective
             ``False`` would turn the setting off, and an effective fusion
             would replace ``auto``. From v0.184.0 it also carries the stored
-            ``user_facts_lane``.
+            ``user_facts_lane``, and from v0.190.0 (#3076)
+            ``user_fact_mark_state``: ``off``, ``on`` or ``plan`` — whether
+            the server-side user-fact mark runs for the context's workspace
+            (``plan``: the deployment makes it a plan feature the workspace's
+            plan lacks, so the lane returns ``fact`` memories only and no
+            memory text goes to the judge model). It is computed, never
+            sent, does not depend on ``user_facts_lane``, and is left out
+            when the server could not determine it;
+            :class:`~kagura_memory.models.SearchConfig` reads it.
 
         Raises:
             KaguraFeatureNotAvailableError: The plan lacks ``content_chunks``

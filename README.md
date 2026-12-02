@@ -266,7 +266,11 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     # permission_denied). The key is absent, not empty, when the lane did not run:
     # switch off, a type filter, order="date", context_ids, a degraded recall, an
     # error in the lane or an older server. The setting is sent only when set;
-    # config["user_facts_lane"] (SearchConfig.user_facts_lane) reads it back.
+    # config["user_facts_lane"] (SearchConfig.user_facts_lane) reads it back, and
+    # from v0.190.0 config["user_fact_mark_state"] (SearchConfig.user_fact_mark_state)
+    # says whether the mark runs for the workspace: "off", "on", or "plan" (the
+    # mark is a plan feature there and this plan lacks it: fact memories only, and
+    # no memory text goes to the judge model). It is computed, never sent.
     await client.update_search_config(context_id="dev", user_facts_lane=True)
     answer = await client.recall(context_id="dev", query="how do I carry these bags upstairs")
     for fact in answer.get("user_facts", []):

@@ -366,6 +366,10 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
         ),
         (KaguraClient.recall, ["#3077", "v0.191.0"]),
         (SearchConfig, ["Deprecated", "#357", "v0.191.0"]),
+        # #358: the user-fact mark state (memory-cloud v0.190.0, #3076).
+        (SearchConfig, ["user_fact_mark_state", "``plan``", "v0.190.0", "#3076"]),
+        (KaguraClient.update_search_config, ["user_fact_mark_state", "#3076"]),
+        (KaguraClient.recall, ["user_fact_mark_state"]),
         # #350: list_workspaces and list_contexts(workspace_id) (memory-cloud v0.177.0, #2972).
         (
             KaguraClient.list_workspaces,

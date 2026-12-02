@@ -14,6 +14,10 @@ user-fact mark is refused with ``permission_denied`` and ``required_role``.
 removes it. Nothing sends it by default; an explicit value is still sent and
 warns as deprecated (the CLI prints one stderr note instead); replies with and
 without the selector keys parse.
+
+**0.190.0 (#358).** ``SearchConfig.user_fact_mark_state`` (``off`` / ``on`` /
+``plan``, plain ``str``, ``None`` when absent or undetermined) and
+``ServerFeatures.user_fact_mark_require_plan``.
 """
 
 from __future__ import annotations
@@ -439,3 +443,80 @@ def test_cli_search_config_help_marks_the_selector_deprecated() -> None:
     help_text = " ".join(result.output.split())
     assert "--llm-selector / --no-llm-selector Deprecated" in help_text
     assert "CTX_UUID --no-llm-selector" not in help_text
+
+
+# ===========================================================================
+# #358: SearchConfig.user_fact_mark_state, features.user_fact_mark_require_plan
+# (memory-cloud v0.190.0, #3076)
+# ===========================================================================
+
+
+@pytest.mark.parametrize("state", ["off", "on", "plan", "paused"])
+def test_search_config_reads_user_fact_mark_state(state: str) -> None:
+    """The three v0.190.0 values, and a newer one passing as a plain ``str``."""
+    config = SearchConfig.model_validate({**_V0191_CONFIG, "user_fact_mark_state": state})
+    assert config.user_fact_mark_state == state
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [{}, {"user_fact_mark_state": None}],
+    ids=["older-server-or-undetermined-mcp", "undetermined-rest"],
+)
+def test_search_config_without_user_fact_mark_state(sent: dict) -> None:
+    config = SearchConfig.model_validate({**_V0191_CONFIG, **sent})
+    assert config.user_fact_mark_state is None
+
+
+def test_search_config_user_fact_mark_state_does_not_follow_the_lane() -> None:
+    config = SearchConfig.model_validate(
+        {**_V0191_CONFIG, "user_facts_lane": False, "user_fact_mark_state": "on"}
+    )
+    assert config.user_facts_lane is False
+    assert config.user_fact_mark_state == "on"
+
+
+@pytest.mark.asyncio
+async def test_update_search_config_returns_user_fact_mark_state() -> None:
+    reply = {**_V0191_REPLY, "config": {**_V0191_CONFIG, "user_fact_mark_state": "plan"}}
+    result, arguments = await _run(
+        reply, lambda c: c.update_search_config(CTX, user_facts_lane=True)
+    )
+    # Computed by the server: nothing new is sent.
+    assert arguments == {"context_id": CTX, "user_facts_lane": True}
+    assert result["config"]["user_fact_mark_state"] == "plan"
+    assert SearchConfig.model_validate(result["config"]).user_fact_mark_state == "plan"
+
+
+@pytest.mark.asyncio
+async def test_get_context_info_reads_user_fact_mark_state() -> None:
+    reply = {
+        "status": "success",
+        "context": {
+            "id": CTX,
+            "name": "dev",
+            "search_config": {
+                "semantic_weight": 0.6,
+                "bm25_weight": 0.4,
+                "fetch_factor": 3,
+                "use_rerank": False,
+                "llm_selector_enabled": False,
+                "llm_selector_effective": False,
+                "user_facts_lane": True,
+                "user_fact_mark_state": "on",
+            },
+        },
+    }
+    info, _ = await _run(reply, lambda c: c.get_context_info(CTX))
+    assert info.context.search_config.user_fact_mark_state == "on"
+
+
+@pytest.mark.parametrize(
+    ("features", "expected"),
+    [({"user_fact_mark_require_plan": True}, True), ({}, False)],
+    ids=["on", "older-server"],
+)
+def test_server_features_user_fact_mark_require_plan(features: dict, expected: bool) -> None:
+    flags = ServerFeatures.model_validate(features)
+    assert flags.user_fact_mark_require_plan is expected
+    assert "user_fact_mark_require_plan" not in (flags.model_extra or {})

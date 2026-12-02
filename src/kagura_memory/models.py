@@ -49,7 +49,8 @@ class ServerFeatures(BaseModel):
     allows. Every flag defaults to ``False``, which also stands for "not
     reported": a server older than a flag omits it. Flags newer than this SDK
     are kept, not dropped — read them from ``model_extra``. The typed flags are
-    the ones memory-cloud v0.141.0 sends.
+    the ones memory-cloud v0.141.0 sends plus ``user_fact_mark_require_plan``
+    (v0.190.0).
     """
 
     model_config = ConfigDict(extra="allow")
@@ -80,6 +81,10 @@ class ServerFeatures(BaseModel):
     # default). From v0.191.0 (#3077) the selector never runs and the flag is
     # always false; a later server release drops it, which reads False here.
     llm_selector_require_plan: bool = False
+    # The user-fact mark is a plan feature (USER_FACT_MARK_REQUIRE_PLAN; #3076,
+    # v0.190.0+; off by default): only workspaces whose plan has
+    # ``user_fact_mark`` are judged. Nothing is refused for a plan without it.
+    user_fact_mark_require_plan: bool = False
 
 
 class ServerInfo(BaseModel):
@@ -190,8 +195,9 @@ class SearchConfig(BaseModel):
     /api/v1/contexts/{id}/search-config`` route (not wrapped) carries every
     field. From memory-cloud v0.178.0 (#2980) both MCP replies also carry
     ``fusion`` and ``fusion_effective``, and from v0.184.0 (#3014) every
-    search-config payload carries ``user_facts_lane``. Fields newer than this
-    SDK are ignored.
+    search-config payload carries ``user_facts_lane``; from v0.190.0 (#3076)
+    they carry ``user_fact_mark_state`` when the server could determine it.
+    Fields newer than this SDK are ignored.
 
     Attributes:
         fusion: The stored hybrid fusion choice (memory-cloud v0.178.0+,
@@ -215,6 +221,19 @@ class SearchConfig(BaseModel):
             the mark runs, changing it takes the context owner or a
             workspace owner/admin. ``None`` from an older server or a surface
             that does not send it.
+        user_fact_mark_state: Whether the server-side user-fact mark runs
+            for the context's workspace (memory-cloud v0.190.0+, #3076),
+            whatever ``user_facts_lane`` says: ``off`` (the deployment does
+            not run the mark), ``on`` (memories of the context are judged
+            while ``user_facts_lane`` is on, within the deployment's daily
+            cap) or ``plan`` (the deployment runs the mark as a plan feature
+            and the workspace's plan does not include it: the lane returns
+            ``fact`` memories only and no memory text is sent to the judge
+            model). It explains why ``user_facts`` holds only ``fact`` rows.
+            Computed by the server and never sent: no argument sets it. A
+            plain ``str``, so a newer value passes; ``None`` from an older
+            server, and when the server could not determine it (the MCP
+            replies then leave the key out, REST sends ``null``).
         content_chunks_enabled: The stored opt-in (memory-cloud v0.110.0+,
             #2015): long ``content`` (1,500+ characters) is embedded as chunk
             vectors, so memory content — not only summaries — goes to the
@@ -285,6 +304,7 @@ class SearchConfig(BaseModel):
     fusion: str | None = None
     fusion_effective: str | None = None
     user_facts_lane: bool | None = None
+    user_fact_mark_state: str | None = None
 
 
 class ContextDetail(BaseModel):
