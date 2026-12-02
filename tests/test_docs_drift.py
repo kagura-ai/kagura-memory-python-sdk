@@ -19,9 +19,12 @@ import pytest
 from kagura_memory import (
     AgentsClient,
     FilesClient,
+    IndexerStatusResponse,
     KaguraClient,
     ResourceClient,
+    RollbackSummary,
     SearchConfig,
+    SleepReport,
     TagInfo,
     WorkspaceClient,
 )
@@ -108,6 +111,12 @@ _STALE_PHRASES = [
     "Checked against memory-cloud up to **v0.178.0**",
     # #354: the SDK is checked against memory-cloud v0.184.0.
     "Checked against memory-cloud up to **v0.182.0**",
+    # #356: from memory-cloud v0.189.0 (#3068) the user facts lane may return rows of
+    # any type, and changing it takes the owner while the user-fact mark runs.
+    "found no fact to add",
+    "up to two ``fact`` memories",
+    "up to two of its ``fact`` memories",
+    "Same role as the weights (context editor or above)",
 ]
 
 
@@ -335,6 +344,18 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
             ["user_facts_lane", "v0.184.0", "#3014", "invalid_argument"],
         ),
         (SearchConfig, ["user_facts_lane", "v0.184.0", "#3014"]),
+        # #356: memory-cloud v0.186.0-v0.189.0.
+        (KaguraClient.recall, ["#3068", "v0.189.0", "#3020", "v0.188.0"]),
+        (KaguraClient.reference, ["search_index", "#3033", "``retrying``"]),
+        (
+            KaguraClient.update_search_config,
+            ["#3068", "required_role", "AUTH-101", "user-fact mark"],
+        ),
+        (KaguraClient.remember, ["``user_fact_type``", "``event_date_mismatch``", "#3068"]),
+        (SearchConfig, ["#3068", "v0.189.0"]),
+        (RollbackSummary, ["supersede_links_reversed", "#3020"]),
+        (IndexerStatusResponse, ["pending_events", "#3038"]),
+        (SleepReport, ["budget_limited_phases", "#3019"]),
         # #350: list_workspaces and list_contexts(workspace_id) (memory-cloud v0.177.0, #2972).
         (
             KaguraClient.list_workspaces,

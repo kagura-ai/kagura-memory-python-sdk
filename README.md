@@ -255,14 +255,18 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
         print(hit.get("date"), hit.get("date_source"), hit["summary"])
 
     # User facts lane (memory-cloud v0.184.0+, off by default): a context editor turns
-    # it on, and a recall of that context then also returns up to two of its "fact"
-    # memories about the user (health, circumstances, constraints, needs) under
-    # user_facts, rows of the results shape that are never also in results (count
-    # counts results only; content follows full as for results). The key is absent,
-    # not empty, when the lane did not run: switch off, a type filter, order="date",
-    # context_ids, a degraded recall, an error in the lane or an older server. The
-    # setting is sent only when set; config["user_facts_lane"]
-    # (SearchConfig.user_facts_lane) reads it back.
+    # it on, and a recall of that context then also returns up to two memories about
+    # the user (health, circumstances, constraints, needs) under user_facts, rows of
+    # the results shape that are never also in results (count counts results only;
+    # content follows full as for results). They are the context's "fact" memories
+    # and, where the deployment runs the server-side user-fact mark (v0.189.0+, off
+    # by default), the reader's own memories of any type judged to be about the
+    # user: do not assume type == "fact". While the mark runs, only the context owner
+    # or a workspace owner/admin may change the switch (an editor gets
+    # permission_denied). The key is absent, not empty, when the lane did not run:
+    # switch off, a type filter, order="date", context_ids, a degraded recall, an
+    # error in the lane or an older server. The setting is sent only when set;
+    # config["user_facts_lane"] (SearchConfig.user_facts_lane) reads it back.
     await client.update_search_config(context_id="dev", user_facts_lane=True)
     answer = await client.recall(context_id="dev", query="how do I carry these bags upstairs")
     for fact in answer.get("user_facts", []):

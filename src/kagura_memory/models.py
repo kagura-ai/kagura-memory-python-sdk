@@ -203,9 +203,15 @@ class SearchConfig(BaseModel):
             echoing a resolved value would pin it and drop ``auto``.
         user_facts_lane: The stored user facts lane switch (memory-cloud
             v0.184.0+, #3014; off by default): a recall of this context also
-            returns up to two of its ``fact`` memories about the user under
-            ``user_facts``, apart from ``results``. ``None`` from an older
-            server or a surface that does not send it.
+            returns up to two memories about the user under ``user_facts``,
+            apart from ``results``: its ``fact`` memories and, where the
+            deployment runs the server-side user-fact mark (memory-cloud
+            v0.189.0+, #3068; off by default), memories of any ``type`` that
+            the reader (or an account linked to the reader's) wrote and the
+            server judged to be about the user. While
+            the mark runs, changing it takes the context owner or a
+            workspace owner/admin. ``None`` from an older server or a surface
+            that does not send it.
         content_chunks_enabled: The stored opt-in (memory-cloud v0.110.0+,
             #2015): long ``content`` (1,500+ characters) is embedded as chunk
             vectors, so memory content — not only summaries — goes to the
@@ -967,11 +973,17 @@ class IndexerStatusResponse(BaseModel):
     ``state`` is ``None`` when the indexer has never run for this resource
     (the endpoint still returns 200 in that case). A 404 means the resource
     slug does not exist in the caller's workspace.
+
+    ``pending_events`` (memory-cloud v0.186.0+, #3038) counts the resource's
+    events the indexer has not applied yet: those after
+    ``state.last_offset``, or all of them when ``state`` is ``None``; 0 once
+    the indexer has caught up. ``None`` from an older server.
     """
 
     resource_id: str
     state: IndexerState | None = None
     recent_events: list[ResourceEventItem] = Field(default_factory=list)
+    pending_events: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1014,6 +1026,11 @@ class SleepReport(BaseModel):
     ``source`` (memory-cloud v0.138.0+, #2219) is ``"sleep"`` or
     ``"analysis"`` (see :data:`SleepReportSource`); ``None`` on older
     servers. Typed ``str`` for forward compatibility.
+    ``budget_limited_phases`` (memory-cloud v0.186.0+, #3019) maps each phase
+    that ran short of its budget to ``"skipped"`` or ``"cut"`` (plain
+    ``str``); ``{}`` when none did, ``None`` on older servers. The server
+    derives it when the report is read, so it is set on reports written
+    before v0.186.0 too.
     """
 
     report_id: str
@@ -1029,6 +1046,7 @@ class SleepReport(BaseModel):
     llm_tokens_used: int
     llm_call_failures: int | None = None
     source: str | None = None
+    budget_limited_phases: dict[str, str] | None = None
 
 
 class SleepAction(BaseModel):
@@ -1038,7 +1056,9 @@ class SleepAction(BaseModel):
     new types over time. Known ``action_type`` values include ``create_edge``,
     ``merge``, ``update_importance``, ``promote``, ``archive``, ``flag`` and
     ``index_related`` (memory-cloud v0.153.0+, #2728: an entry of the opt-in
-    Sleep related index, undone by ``rollback_sleep_run``).
+    Sleep related index, undone by ``rollback_sleep_run``) and
+    ``apply_supersede`` (v0.188.0+, #3020: a verified supersede suggestion
+    turned into a link, undone by ``rollback_sleep_run``).
     ``details`` is a generic dict whose shape depends on ``action_type``.
 
     An action too large for its page (memory-cloud v0.82.0+, #1743) comes
@@ -1111,6 +1131,14 @@ class RollbackSummary(BaseModel):
     counts the ``index_related`` actions of the opt-in Sleep related index
     (``SLEEP_RELATED_INDEX_ENABLED``) that were undone; the server sends it
     only when at least one was, so it reads 0 otherwise.
+    ``supersede_links_reversed`` / ``supersede_links_kept`` /
+    ``supersede_candidates_restored`` (server v0.188.0+, #3020) count the
+    ``apply_supersede`` actions of a run that turned verified supersede
+    suggestions into links (the deployment switch
+    ``sleep_supersede_apply_enabled``, off by default): links removed (or the
+    edge they retyped put back), links left standing, and suggestions
+    restored. The server sends them only for a run with such actions, so
+    they read 0 otherwise.
     Failed undo steps are listed in ``errors``.
     """
 
@@ -1125,6 +1153,9 @@ class RollbackSummary(BaseModel):
     chunks_requeued: int = 0
     points_requeued: int = 0
     related_indexes_reverted: int = 0
+    supersede_links_reversed: int = 0
+    supersede_links_kept: int = 0
+    supersede_candidates_restored: int = 0
     errors: list[str] = Field(default_factory=list)
 
 

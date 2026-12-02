@@ -523,6 +523,7 @@ _ENVELOPE_KEYS = frozenset({"status", "error", "message"})
 _TIER_QUOTA_TYPES = frozenset(
     {
         "contexts",
+        "memories",  # v0.187.0, memory-cloud#3022 (the workspace memory limit)
         "members",
         "workspace_limit_reached",
         "memories_per_day",

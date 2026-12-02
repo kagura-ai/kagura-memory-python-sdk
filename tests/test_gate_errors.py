@@ -616,6 +616,10 @@ _FULL_SUMMARY = {
     "points_requeued": 0,
     # memory-cloud v0.153.0+ (#2728), only when an index_related entry was undone.
     "related_indexes_reverted": 2,
+    # memory-cloud v0.188.0+ (#3020), only for a run that applied supersede links.
+    "supersede_links_reversed": 2,
+    "supersede_links_kept": 1,
+    "supersede_candidates_restored": 1,
     "errors": [_UNREVERSIBLE, "Action 42 (merge): db error"],
 }
 

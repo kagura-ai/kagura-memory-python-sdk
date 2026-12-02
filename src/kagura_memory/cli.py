@@ -802,7 +802,7 @@ def _user_facts_footer(result: dict[str, Any]) -> str | None:
         return None
     rows = result.get("user_facts") or []
     if not rows:
-        return "user facts: none (the context's user facts lane found no fact to add)"
+        return "user facts: none (the context's user facts lane found nothing to add)"
     lines = [f"user facts ({len(rows)}, not in results):"]
     for row in rows:
         summary = row.get("summary") or "(no summary)"
@@ -1958,8 +1958,10 @@ def context_update(context_id, display_name, description, summary, usage_guide, 
 @click.option(
     "--user-facts-lane/--no-user-facts-lane",
     default=None,
-    help="Have recall also return up to two of the context's fact memories about the "
-    "user under user_facts, apart from the results (server v0.184.0+)",
+    help="Have recall also return up to two memories about the user under user_facts, "
+    "apart from the results: fact memories, and where the deployment runs the user-fact "
+    "mark, memories of any type judged to be about the user (server v0.184.0+; while the "
+    "mark runs, context owner or workspace owner/admin only, v0.189.0+)",
 )
 def context_search_config(
     context_id: str,
@@ -1980,7 +1982,9 @@ def context_search_config(
     Weights must sum to 1.0. The weights and reranker settings need context
     editor access; --content-chunks and --llm-selector need the context owner
     or a workspace owner/admin, and where the deployment gates them by plan,
-    the plan's feature and a free slot.
+    the plan's feature and a free slot. --user-facts-lane needs context editor
+    access, or the context owner or a workspace owner/admin while the
+    deployment runs the server-side user-fact mark (memory-cloud 0.189.0+).
 
     \b
     Examples:

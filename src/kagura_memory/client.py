@@ -858,9 +858,16 @@ class KaguraClient:
             (``verbose=True`` here) — and ``lint`` — ``[{code, hint,
             subject?}]``, advisory hints about a write that will recall
             poorly (``summary_short``, ``summary_long``,
-            ``summary_narrative``, ``no_tags``, ``tag_near_duplicate``; and
-            ``tag_normalized`` with ``tags_normalize``). The memory is stored
-            either way; act on a hint with :meth:`update_memory`. Since
+            ``summary_narrative``, ``no_tags``, ``tag_near_duplicate``;
+            ``tag_normalized`` with ``tags_normalize``; ``event_date_mismatch``
+            (memory-cloud v0.161.0+): the text dates an event phrase
+            differently from the server; ``user_fact_type`` (v0.189.0+,
+            #3068): the summary opens by stating something about the user and
+            the ``type`` is not ``fact``, ``preference``, ``event`` or
+            ``time``). The set is open: a newer server may add codes, so
+            branch on the ones you know and show the ``hint`` of any other.
+            The memory is stored either way; act on a hint with
+            :meth:`update_memory`. Since
             v0.108.0 a cut summary adds ``summary_truncated: true`` and
             ``summary_original_length`` (the ``summary_long`` hint is then
             left out). With ``dedupe="check"`` the reply may instead be the
@@ -1137,19 +1144,33 @@ class KaguraClient:
               ``date_source`` then. All three are absent otherwise.
             - ``user_facts`` (v0.184.0+, #3014): only on a context with the
               user facts lane on (``user_facts_lane``, see
-              :meth:`update_search_config`) — up to two ``fact`` memories
-              about the user, rows of the ``results`` shape with their dates,
-              that are never also in ``results`` (``count`` counts
-              ``results`` only). A row carries ``content`` under the rule
-              ``full`` sets for ``results``. Present, possibly empty, when the
-              lane ran; absent (not ``None``, not ``[]``) when it did not: the
-              switch is off, ``filters`` has ``type``, ``order="date"``,
-              ``context_ids``, a ``degraded`` recall, an error in the lane,
-              or an older server.
+              :meth:`update_search_config`) — up to two memories about the
+              user, rows of the ``results`` shape with their dates, that are
+              never also in ``results`` (``count`` counts ``results`` only).
+              They are the context's ``fact`` memories and, where the
+              deployment runs the server-side user-fact mark (v0.189.0+,
+              #3068; off by default), also memories of any ``type`` that the
+              caller (or an account linked to the caller's) wrote and the
+              server judged to be about the user, so do not assume ``type ==
+              "fact"`` on a row; ``fact`` rows still go to every reader. A
+              row carries ``content`` under the rule ``full`` sets for
+              ``results``. Present, possibly empty, when the lane ran; absent
+              (not ``None``, not ``[]``) when it did not: the switch is off,
+              ``filters`` has ``type``, ``order="date"``, ``context_ids``, a
+              ``degraded`` recall, an error in the lane, or an older server.
               Passed through as sent, never merged into ``results``.
             - Per result, ``folded`` (v0.114.0+, #2123): ``{count,
               memory_ids}`` — judge-verified older versions of the same fact,
               folded under this, the newest, row.
+            - Per result, ``superseded_by`` without ``include_superseded``
+              (v0.188.0+, #3020): where the deployment lets Sleep turn
+              verified supersede suggestions into links
+              (``sleep_supersede_apply_enabled``, off by default), such a link
+              neither hides nor folds the earlier memory: it stays a row of
+              its own, full text in place, with ``superseded_by`` naming the
+              later memory that updates it (an earlier state that may still
+              matter), whether or not that memory is among the results.
+              Declared and accepted links still hide.
             - Per result, ``summary_cut``, the content keys, ``observed_at``,
               ``tags``, ``context_summary``, ``superseded_by``,
               ``contradicts`` and ``supersede_candidate``: absent when empty
@@ -2707,7 +2728,13 @@ class KaguraClient:
             ``memory["version"]`` (memory-cloud v0.113.0+) is the version to
             pass to :meth:`update_memory` as ``expected_version``, and
             ``memory["observed_at"]`` (v0.127.0+, #2330) when the fact held,
-            when it is set. A live ``supersede_candidate`` has
+            when it is set. ``memory["search_index"]`` — ``{searchable:
+            False, state}`` (memory-cloud v0.186.0+, #3033) — is present only
+            while :meth:`recall` cannot find the memory yet: ``state`` is
+            ``indexing`` (waiting for or in its embedding), ``retrying`` (the
+            embedding failed and is retried automatically) or ``failed``
+            (nothing retries it on its own); absent once it is searchable and
+            on a ``version`` read. A live ``supersede_candidate`` has
             :meth:`recall`'s keys (``verified`` included) plus
             ``acceptance`` — ``{allowed, reason}``, whether the caller may
             accept the suggestion (memory-cloud v0.137.0+, #2427; on every
@@ -4415,7 +4442,9 @@ class KaguraClient:
         the reranker settings need context editor or above;
         ``content_chunks_enabled`` and ``llm_selector_enabled`` need the
         context owner or a workspace owner/admin (an editor gets
-        ``permission_denied`` with ``details["required_role"] == "owner"``).
+        ``permission_denied`` with ``details["required_role"] == "owner"``),
+        and so does ``user_facts_lane`` while the deployment runs the
+        server-side user-fact mark (memory-cloud v0.189.0+, #3068).
         New contexts start from the deployment's defaults, which
         :meth:`get_server_info` reports as ``search_defaults`` (memory-cloud
         v0.69.0+).
@@ -4481,8 +4510,17 @@ class KaguraClient:
                 its ``fact`` memories about the user (health and physical
                 limits, circumstances, constraints, needs) and returns up to
                 two that are not already in ``results`` under ``user_facts``
-                — see :meth:`recall`. Same role as the weights (context
-                editor or above). Keyword-only, sent only when not ``None``
+                — see :meth:`recall`; where the deployment runs the
+                server-side user-fact mark (memory-cloud v0.189.0+, #3068,
+                ``USER_FACT_MARK_MODE``, off by default), the lane also
+                returns memories of any ``type`` the server judged to be
+                about the user. Role: with the mark off, the same as the
+                weights (context editor or above); while the mark runs,
+                changing it (on or off) takes the context owner or a
+                workspace owner/admin — an editor gets ``permission_denied``
+                with ``details["required_role"] == "owner"`` (REST ``403
+                AUTH-101``), and sending the stored value is a no-op.
+                Keyword-only, sent only when not ``None``
                 (``False`` turns it off), so a call that does not set it is
                 the request older servers accept; a server from v0.82.0 that
                 predates it refuses it with ``invalid_argument``, changing
@@ -4508,7 +4546,8 @@ class KaguraClient:
             KaguraQuotaError: The workspace is at its cap — ``quota_type``
                 ``content_chunk_contexts`` or ``llm_selector_contexts``.
             KaguraError: ``code == "permission_denied"`` (an editor changing an
-                owner-only flag, or a viewer), ``"invalid_search_config"`` (the
+                owner-only flag, ``user_facts_lane`` while the user-fact mark
+                runs included, or a viewer), ``"invalid_search_config"`` (the
                 weights do not sum to 1.0, a provider / model mismatch, or
                 content chunks on LanceDB; the REST twin answers ``422
                 VAL-001``; also an unknown ``fusion``), ``"invalid_argument"``
