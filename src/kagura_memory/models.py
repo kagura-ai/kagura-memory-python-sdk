@@ -218,7 +218,8 @@ class SearchConfig(BaseModel):
             v0.189.0+, #3068; off by default), memories of any ``type`` that
             the reader (or an account linked to the reader's) wrote and the
             server judged to be about the user. While
-            the mark runs, changing it takes the context owner or a
+            the deployment runs the mark (``user_fact_mark_state`` ``on`` or
+            ``plan``), changing it takes the context owner or a
             workspace owner/admin. ``None`` from an older server or a surface
             that does not send it.
         user_fact_mark_state: Whether the server-side user-fact mark runs
@@ -230,6 +231,8 @@ class SearchConfig(BaseModel):
             and the workspace's plan does not include it: the lane returns
             ``fact`` memories only and no memory text is sent to the judge
             model). It explains why ``user_facts`` holds only ``fact`` rows.
+            The owner rule for changing ``user_facts_lane`` follows the
+            deployment, not the plan: it holds under ``plan`` too.
             Computed by the server and never sent: no argument sets it. A
             plain ``str``, so a newer value passes; ``None`` from an older
             server, and when the server could not determine it (the MCP
@@ -1011,7 +1014,8 @@ class IndexerStatusResponse(BaseModel):
     ``pending_events`` (memory-cloud v0.186.0+, #3038) counts the resource's
     events the indexer has not applied yet: those after
     ``state.last_offset``, or all of them when ``state`` is ``None``; 0 once
-    the indexer has caught up. ``None`` from an older server.
+    the indexer has caught up. ``None`` from an older server, or when the
+    server has no resource row for the slug (``recent_events`` is then empty).
     """
 
     resource_id: str

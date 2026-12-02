@@ -261,9 +261,9 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     # content follows full as for results). They are the context's "fact" memories
     # and, where the deployment runs the server-side user-fact mark (v0.189.0+, off
     # by default), the reader's own memories of any type judged to be about the
-    # user: do not assume type == "fact". While the mark runs, only the context owner
-    # or a workspace owner/admin may change the switch (an editor gets
-    # permission_denied). The key is absent, not empty, when the lane did not run:
+    # user: do not assume type == "fact". While the deployment runs the mark
+    # (user_fact_mark_state "on" or "plan"), only the context owner or a workspace
+    # owner/admin may change the switch (an editor gets permission_denied). The key is absent, not empty, when the lane did not run:
     # switch off, a type filter, order="date", context_ids, a degraded recall, an
     # error in the lane or an older server. The setting is sent only when set;
     # config["user_facts_lane"] (SearchConfig.user_facts_lane) reads it back, and

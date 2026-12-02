@@ -123,8 +123,9 @@ Search options:
   `summary_short`, `no_tags`) means the memory was stored but will recall
   poorly — offer an `update-memory` with a better summary or tags.
   `user_fact_type` (memory-cloud 0.189.0+) means the summary states something
-  about the user but the type is not `fact`, `preference`, `event` or `time`:
-  offer to retype it. A newer server may send other codes; show their `hint`.
+  about the user but the type is none of `fact`, `preference`, `event`, `time`,
+  `feedback`, `decision` and `needs-decision` (guardrails never get it): offer
+  to retype it. A newer server may send other codes; show their `hint`.
 - `recall` → `confidence` (read `confidence.level` first: `none` / `low` means
   probably not stored), `results` (ranked; each carries `memory_id` and
   `summary`) and `count`. Optional keys are absent when they do not apply:

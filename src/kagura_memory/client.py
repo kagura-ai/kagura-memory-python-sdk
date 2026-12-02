@@ -871,12 +871,13 @@ class KaguraClient:
             ``tag_normalized`` with ``tags_normalize``; ``event_date_mismatch``
             (memory-cloud v0.161.0+): the text dates an event phrase
             differently from the server; ``user_fact_type`` (v0.189.0+,
-            #3068): the summary opens by stating something about the user and
-            the ``type`` is not ``fact``, ``preference``, ``event`` or
-            ``time``). The set is open: a newer server may add codes, so
-            branch on the ones you know and show the ``hint`` of any other.
-            The memory is stored either way; act on a hint with
-            :meth:`update_memory`. Since
+            #3068): the summary opens by stating something about the user,
+            the ``type`` is none of ``fact``, ``preference``, ``event``,
+            ``time``, ``feedback``, ``decision`` and ``needs-decision``, and
+            the memory is no ``details.tool_trigger`` guardrail). The set is
+            open: a newer server may add codes, so branch on the ones you
+            know and show the ``hint`` of any other. The memory is stored
+            either way; act on a hint with :meth:`update_memory`. Since
             v0.108.0 a cut summary adds ``summary_truncated: true`` and
             ``summary_original_length`` (the ``summary_long`` hint is then
             left out). With ``dedupe="check"`` the reply may instead be the
@@ -4540,7 +4541,8 @@ class KaguraClient:
                 ``USER_FACT_MARK_MODE``, off by default), the lane also
                 returns memories of any ``type`` the server judged to be
                 about the user. Role: with the mark off, the same as the
-                weights (context editor or above); while the mark runs,
+                weights (context editor or above); while the deployment
+                runs the mark (``user_fact_mark_state`` ``on`` or ``plan``),
                 changing it (on or off) takes the context owner or a
                 workspace owner/admin — an editor gets ``permission_denied``
                 with ``details["required_role"] == "owner"`` (REST ``403
@@ -4570,7 +4572,8 @@ class KaguraClient:
             the server-side user-fact mark runs for the context's workspace
             (``plan``: the deployment makes it a plan feature the workspace's
             plan lacks, so the lane returns ``fact`` memories only and no
-            memory text goes to the judge model). It is computed, never
+            memory text goes to the judge model; the owner rule for
+            ``user_facts_lane`` still holds). It is computed, never
             sent, does not depend on ``user_facts_lane``, and is left out
             when the server could not determine it;
             :class:`~kagura_memory.models.SearchConfig` reads it.

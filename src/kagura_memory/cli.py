@@ -1959,7 +1959,7 @@ _LLM_SELECTOR_DEPRECATED_NOTE = (
     default=None,
     help="Deprecated: no effect on server v0.191.0+, which no longer runs the recall LLM "
     "selector, and refused once a later server removes it. Still sent when given, with a "
-    "note on stderr (server v0.115.0-v0.190.x: context owner or workspace owner/admin)",
+    "note on stderr (context owner or workspace owner/admin, server v0.115.0+)",
 )
 @click.option(
     "--fusion",
@@ -1973,7 +1973,8 @@ _LLM_SELECTOR_DEPRECATED_NOTE = (
     help="Have recall also return up to two memories about the user under user_facts, "
     "apart from the results: fact memories, and where the deployment runs the user-fact "
     "mark, memories of any type judged to be about the user (server v0.184.0+; while the "
-    "mark runs, context owner or workspace owner/admin only, v0.189.0+)",
+    "deployment runs the mark, context owner or workspace owner/admin only, whatever the "
+    "plan, v0.189.0+)",
 )
 def context_search_config(
     context_id: str,
@@ -1995,7 +1996,8 @@ def context_search_config(
     editor access; --content-chunks needs the context owner or a workspace
     owner/admin, and where the deployment gates it by plan, the plan's
     feature and a free slot. --llm-selector is deprecated: memory-cloud
-    0.191.0+ stores it with no effect and a later release refuses it.
+    0.191.0+ stores it with no effect (changing it still needs the context
+    owner or a workspace owner/admin) and a later release refuses it.
     --user-facts-lane needs context editor
     access, or the context owner or a workspace owner/admin while the
     deployment runs the server-side user-fact mark (memory-cloud 0.189.0+).
