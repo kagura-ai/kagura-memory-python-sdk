@@ -130,6 +130,7 @@ _STALE_PHRASES = [
     "--[no-]llm-selector (deprecated)",
     "``selector`` (v0.115.0",
     "_LLM_SELECTOR_DEPRECATED",
+    "`selector`/`spans`",
     # #357, #360, #361: the SDK is checked against memory-cloud v0.193.0.
     "Checked against memory-cloud up to **v0.191.0**",
 ]
