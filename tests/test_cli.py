@@ -1945,7 +1945,7 @@ def test_update_memory_merge_details_needs_payload(mock_client_cls, args):
 # ---------------------------------------------------------------------------
 # update-memory --add-tag / --remove-tag / --expected-version / --observed-at /
 # --accept-supersede-candidate, remember --observed-at / --dedupe /
-# --tags-normalize, context search-config --content-chunks / --llm-selector (#302)
+# --tags-normalize, context search-config --content-chunks (#302)
 # ---------------------------------------------------------------------------
 
 
@@ -2164,16 +2164,11 @@ def test_remember_rejects_an_unknown_dedupe_mode():
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        (["--content-chunks"], {"content_chunks_enabled": True, "llm_selector_enabled": None}),
-        (["--no-content-chunks"], {"content_chunks_enabled": False, "llm_selector_enabled": None}),
-        (["--llm-selector"], {"content_chunks_enabled": None, "llm_selector_enabled": True}),
-        (["--no-llm-selector"], {"content_chunks_enabled": None, "llm_selector_enabled": False}),
-        (
-            ["--semantic", "0.5", "--bm25", "0.5"],
-            {"content_chunks_enabled": None, "llm_selector_enabled": None},
-        ),
+        (["--content-chunks"], {"content_chunks_enabled": True}),
+        (["--no-content-chunks"], {"content_chunks_enabled": False}),
+        (["--semantic", "0.5", "--bm25", "0.5"], {"content_chunks_enabled": None}),
     ],
-    ids=["chunks-on", "chunks-off", "selector-on", "selector-off", "neither"],
+    ids=["chunks-on", "chunks-off", "neither"],
 )
 @patch("kagura_memory.cli.load_config")
 @patch("kagura_memory.cli.KaguraClient")

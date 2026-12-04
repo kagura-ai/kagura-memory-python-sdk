@@ -24,6 +24,7 @@ from kagura_memory import (
     ResourceClient,
     RollbackSummary,
     SearchConfig,
+    ServerFeatures,
     SleepReport,
     TagInfo,
     WorkspaceClient,
@@ -122,6 +123,13 @@ _STALE_PHRASES = [
     # #357: memory-cloud v0.191.0 (#3077) no longer runs the recall LLM selector.
     "--content-chunks --no-llm-selector",
     "``llm_selector`` (where the deployment gates it by plan)",
+    # #357 step 2: memory-cloud v0.192.0 (#3077) removed the selector; so did SDK 0.53.0.
+    "`llm_selector_enabled` is deprecated",
+    "--[no-]llm-selector (deprecated)",
+    "``selector`` (v0.115.0",
+    "_LLM_SELECTOR_DEPRECATED",
+    # #357, #360, #361: the SDK is checked against memory-cloud v0.193.0.
+    "Checked against memory-cloud up to **v0.191.0**",
 ]
 
 
@@ -183,8 +191,6 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
                 "``folded``",
                 "``full_applied``",
                 "``context_summary_omitted``",
-                "``selector``",
-                "``spans``",
                 "``explore_hints_omitted``",
                 "``?add_tools=explore``",
                 "``?profile=full``",
@@ -361,13 +367,13 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
         (RollbackSummary, ["supersede_links_reversed", "#3020"]),
         (IndexerStatusResponse, ["pending_events", "#3038"]),
         (SleepReport, ["budget_limited_phases", "#3019"]),
-        # #357: the recall LLM selector is gone from memory-cloud v0.191.0 (#3077).
+        # #357: memory-cloud v0.192.0 (#3077) removed the recall LLM selector.
         (
             KaguraClient.update_search_config,
-            ["Deprecated", "DeprecationWarning", "v0.191.0", "#3077", "invalid_argument"],
+            ["llm_selector_enabled", "v0.192.0", "#3077", "invalid_argument"],
         ),
-        (KaguraClient.recall, ["#3077", "v0.191.0"]),
-        (SearchConfig, ["Deprecated", "#357", "v0.191.0"]),
+        (SearchConfig, ["llm_selector_", "#357", "v0.192.0", "unknown keys are ignored"]),
+        (ServerFeatures, ["llm_selector_require_plan", "v0.192.0", "model_extra"]),
         # #358: the user-fact mark state (memory-cloud v0.190.0, #3076).
         (SearchConfig, ["user_fact_mark_state", "``plan``", "v0.190.0", "#3076"]),
         (KaguraClient.update_search_config, ["user_fact_mark_state", "#3076"]),
@@ -665,6 +671,34 @@ def test_compat_0_52_section() -> None:
         "user_fact_mark_state",
         "required_role",
         "Retry-After: 1",
+        "No call was made",
+    ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_53_section() -> None:
+    """#357, #360, #361: the 0.53.0 section names its ceiling (memory-cloud v0.193.0) and floors."""
+    section = _compat_sections()["0.53.0"]
+    assert _ceiling(section) == "0.193.0"
+    floors = _min_line(section)
+    for floor in (
+        "Removed: `update_search_config(llm_selector_enabled=)`",
+        "`kagura context search-config --[no-]llm-selector`",
+        "`ServerFeatures.llm_selector_require_plan`",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    issues = re.findall(r"kagura-memory-python-sdk/issues/(\d+)", section)
+    for issue in ("357",):
+        assert issue in issues, f"the 0.53.0 section does not link SDK #{issue}"
+    for issue in ("3077", "3088"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks memory-cloud#{issue}"
+    for term in (
+        "invalid_argument",
+        "SDK 0.52.0 is the last release",
+        "older server that still carries the selector keys parses",
         "No call was made",
     ):
         assert term in section, f"the section lacks {term!r}"

@@ -86,7 +86,7 @@ COMPACT_REPLY: dict[str, Any] = {
     "full_applied": 1,
 }
 
-# verbosity="full", full=1, the LLM selector on, and a cut budget.
+# verbosity="full", full=1 and a cut budget.
 FULL_REPLY: dict[str, Any] = {
     "confidence": {**_CONFIDENCE, "result_count": 1},
     "status": "success",
@@ -97,7 +97,6 @@ FULL_REPLY: dict[str, Any] = {
             "old us-east-1 stack stays a warm standby until the cut-over in March, when "
             "the DNS weights flip.",
             "content": "The latency review … the DNS weights flip.",
-            "spans": [{"start": 0, "end": 18}, {"start": 240, "end": 262}],
             "type": "decision",
             "importance": 0.8,
             "scope": "persistent",
@@ -110,13 +109,6 @@ FULL_REPLY: dict[str, Any] = {
         },
     ],
     "count": 1,
-    "selector": {
-        "applied": True,
-        "model": "judge-small",
-        "kept": 1,
-        "dropped": 1,
-        "dropped_memory_ids": [MEM_C],
-    },
     **_CONTEXT_FIELDS,
     "context_summary_omitted": True,
     "truncated": True,
@@ -266,8 +258,6 @@ async def test_recall_returns_a_full_v0141_reply_unchanged():
     [hit] = result["results"]
     assert hit["tags"] == ["deploy", "aws"] and hit["scope"] == "persistent"
     assert hit["version"] == 3 and "summary_cut" not in hit
-    assert hit["spans"][0] == {"start": 0, "end": 18}
-    assert result["selector"]["dropped_memory_ids"] == [MEM_C]
     assert result["truncated"] is True and result["context_summary_omitted"] is True
     assert "related_tags" not in result  # omitted when empty since v0.93.0
 

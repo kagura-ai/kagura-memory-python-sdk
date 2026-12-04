@@ -534,7 +534,6 @@ _TIER_QUOTA_TYPES = frozenset(
         "resource_tokens",
         "connectors",
         "content_chunk_contexts",  # v0.113.0, memory-cloud#2103
-        "llm_selector_contexts",  # v0.115.0-v0.190.x, memory-cloud#2144 (#3077: not sent)
         "embedding_spend_daily",
         "embedding_spend_monthly",
         "api_mcp_daily",

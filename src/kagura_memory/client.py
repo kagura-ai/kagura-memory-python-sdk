@@ -138,15 +138,6 @@ _SETUP_SUMMARY_DEPRECATED = (
     "update_context(context_id, summary=...) on the returned context_id."
 )
 
-# #357: memory-cloud v0.191.0 (#3077) no longer runs the recall LLM selector; a
-# later server release removes the argument. Still sent when given (step 1).
-_LLM_SELECTOR_DEPRECATED = (
-    "update_search_config(llm_selector_enabled=...) is deprecated: memory-cloud "
-    "v0.191.0+ no longer runs the recall LLM selector, so the flag is stored but has no "
-    "effect, and a later server release removes the argument and refuses a call that "
-    "still sends it (invalid_argument). It is still sent when given; stop passing it."
-)
-
 
 def _validate_metric(metric: object) -> None:
     """Reject a series name the server would reject (non-empty, <= 64 chars).
@@ -1143,14 +1134,6 @@ class KaguraClient:
               list.
             - ``full_applied`` (v0.114.0+), ``context_summary_omitted`` and
               ``truncated`` (v0.82.0+): see ``max_chars``.
-            - ``selector`` (v0.115.0-v0.190.x, #2144): only on a context with
-              the LLM selector on (``llm_selector_enabled``) — ``{applied:
-              True, model, kept, dropped, dropped_memory_ids}``, or
-              ``{applied: False, reason}`` with the unselected page. A row
-              whose content the selector cut to stored passages carries
-              ``spans`` (``[{start, end}]`` offsets into its stored content).
-              Absent from v0.191.0 (#3077), which no longer runs the selector:
-              a reply never carries ``selector`` or ``spans`` there.
             - ``order`` (v0.182.0+, #3004): ``"date"`` when the rows are
               oldest first (``order="date"``); per result, ``date`` and
               ``date_source`` then. All three are absent otherwise.
@@ -4447,7 +4430,6 @@ class KaguraClient:
         reranker_model: str | None = None,
         *,
         content_chunks_enabled: bool | None = None,
-        llm_selector_enabled: bool | None = None,
         fusion: str | None = None,
         user_facts_lane: bool | None = None,
     ) -> dict[str, Any]:
@@ -4455,11 +4437,19 @@ class KaguraClient:
 
         Weights must sum to 1.0 (±0.01). The weights, ``fetch_factor`` and
         the reranker settings need context editor or above;
-        ``content_chunks_enabled`` and the deprecated ``llm_selector_enabled``
-        need the context owner or a workspace owner/admin (an editor gets
-        ``permission_denied`` with ``details["required_role"] == "owner"``),
-        and so does ``user_facts_lane`` while the deployment runs the
-        server-side user-fact mark (memory-cloud v0.189.0+, #3068).
+        ``content_chunks_enabled`` needs the context owner or a workspace
+        owner/admin (an editor gets ``permission_denied`` with
+        ``details["required_role"] == "owner"``), and so does
+        ``user_facts_lane`` while the deployment runs the server-side
+        user-fact mark (memory-cloud v0.189.0+, #3068).
+
+        The recall LLM selector's ``llm_selector_enabled`` (memory-cloud
+        v0.115.0, #2144) is gone (#357, memory-cloud #3077): memory-cloud
+        v0.191.0 stored it with no effect, v0.192.0 removed it (MCP refuses
+        the argument with ``invalid_argument``, REST ignores it), and this
+        SDK no longer takes or sends it: SDK 0.52.0 is the last release that
+        can set it on a server before v0.191.0.
+
         New contexts start from the deployment's defaults, which
         :meth:`get_server_info` reports as ``search_defaults`` (memory-cloud
         v0.69.0+).
@@ -4492,27 +4482,6 @@ class KaguraClient:
                 the plan's ``content_chunks`` feature or past its
                 ``max_content_chunk_contexts``. Sent when not ``None`` —
                 ``False`` turns it off. Keyword-only.
-            llm_selector_enabled: **Deprecated: no effect on memory-cloud
-                v0.191.0+, removed in a later release** (#3077). Passing it
-                (``True`` or ``False``) emits a :class:`DeprecationWarning`;
-                leave it ``None``, the default, which sends nothing. From
-                v0.191.0 recall no longer runs the LLM selector for any
-                context: the server still accepts and stores the flag (and
-                still reports it, with ``llm_selector_effective`` always
-                ``False``), still takes the context owner or a workspace
-                owner/admin to change it, and no longer gates it by plan. A
-                later server release removes the argument and then refuses a
-                call that still sends it (``invalid_argument``), changing
-                nothing. Before v0.191.0 (from v0.115.0, #2144) it let an MCP
-                :meth:`recall` send the context's summaries and attached
-                content to the deployment's judge model, which kept the
-                results that answer the query and cut their content to
-                verbatim passages (``selector`` / ``spans`` in the reply);
-                there, where the deployment gated it by plan
-                (``LLM_SELECTOR_REQUIRE_PLAN``), turning it on needed the
-                ``llm_selector`` feature and a free slot under
-                ``max_llm_selector_contexts``. Still sent when not ``None``.
-                Keyword-only.
             fusion: How a hybrid recall over this context fuses its semantic
                 and keyword legs (memory-cloud v0.178.0+, #2980): ``"auto"``
                 (the default) is ``"weighted"`` when the context's weights
@@ -4556,14 +4525,12 @@ class KaguraClient:
         Returns:
             Current search config after update, under ``config``. Besides the
             arguments it carries ``reinforce_*`` and ``routing_mode``, the
-            stored ``content_chunks_enabled`` (v0.110.0+) and
-            ``llm_selector_enabled`` (v0.115.0+; deprecated) each with its
-            ``*_effective`` — whether the stored flag is acted on (store, plan
-            and cap; ``llm_selector_effective`` is always ``False`` from
-            v0.191.0, and both selector keys go with a later release) — and
-            from v0.178.0 the stored ``fusion`` with ``fusion_effective``,
-            the fusion recall resolves it to (``weighted``, ``rrf`` or the
-            deployment's ``keyword_floor``). Read the stored value, never the
+            stored ``content_chunks_enabled`` (v0.110.0+) with
+            ``content_chunks_effective`` — whether the stored flag is acted
+            on (store, plan and cap) — and from v0.178.0 the stored
+            ``fusion`` with ``fusion_effective``, the fusion recall resolves
+            it to (``weighted``, ``rrf`` or the deployment's
+            ``keyword_floor``). Read the stored value, never the
             effective one, before writing it back: echoing an effective
             ``False`` would turn the setting off, and an effective fusion
             would replace ``auto``. From v0.184.0 it also carries the stored
@@ -4580,12 +4547,9 @@ class KaguraClient:
 
         Raises:
             KaguraFeatureNotAvailableError: The plan lacks ``content_chunks``
-                (where the deployment gates it by plan), or, on a server
-                before v0.191.0 that gates the selector by plan,
-                ``llm_selector``.
+                (where the deployment gates it by plan).
             KaguraQuotaError: The workspace is at its cap — ``quota_type``
-                ``content_chunk_contexts``, or ``llm_selector_contexts`` on a
-                server before v0.191.0.
+                ``content_chunk_contexts``.
             KaguraError: ``code == "permission_denied"`` (an editor changing an
                 owner-only flag, ``user_facts_lane`` while the user-fact mark
                 runs included, or a viewer), ``"invalid_search_config"`` (the
@@ -4611,9 +4575,6 @@ class KaguraClient:
             arguments["reranker_model"] = reranker_model
         if content_chunks_enabled is not None:
             arguments["content_chunks_enabled"] = content_chunks_enabled
-        if llm_selector_enabled is not None:
-            warnings.warn(_LLM_SELECTOR_DEPRECATED, DeprecationWarning, stacklevel=2)
-            arguments["llm_selector_enabled"] = llm_selector_enabled
         if fusion is not None:
             arguments["fusion"] = fusion
         if user_facts_lane is not None:

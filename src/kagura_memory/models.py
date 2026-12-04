@@ -50,7 +50,9 @@ class ServerFeatures(BaseModel):
     reported": a server older than a flag omits it. Flags newer than this SDK
     are kept, not dropped — read them from ``model_extra``. The typed flags are
     the ones memory-cloud v0.141.0 sends plus ``user_fact_mark_require_plan``
-    (v0.190.0).
+    (v0.190.0), less ``llm_selector_require_plan``, which memory-cloud v0.192.0
+    removed (#357, memory-cloud #3077): an older server's flag lands in
+    ``model_extra``.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -76,11 +78,6 @@ class ServerFeatures(BaseModel):
     # Content chunk vectors are a plan feature with a per-plan context cap
     # (CONTENT_CHUNKS_REQUIRE_PLAN; #2103, v0.113.0+; off by default).
     content_chunks_require_plan: bool = False
-    # Deprecated (#357): the recall LLM selector was a plan feature with a
-    # per-plan context cap (LLM_SELECTOR_REQUIRE_PLAN; #2144, v0.115.0+; off by
-    # default). From v0.191.0 (#3077) the selector never runs and the flag is
-    # always false; a later server release drops it, which reads False here.
-    llm_selector_require_plan: bool = False
     # The user-fact mark is a plan feature (USER_FACT_MARK_REQUIRE_PLAN; #3076,
     # v0.190.0+; off by default): only workspaces whose plan has
     # ``user_fact_mark`` are judged. Nothing is refused for a plan without it.
@@ -185,19 +182,16 @@ class UsageInfo(BaseModel):
 class SearchConfig(BaseModel):
     """Hybrid search configuration for a context.
 
-    The content-chunk, (deprecated) LLM-selector and fusion fields are
-    ``None`` when the reply did not carry them — a server older than the
-    field, or a surface that does not send it. At memory-cloud v0.142.0
-    :meth:`KaguraClient.get_context_info` sends ``llm_selector_enabled`` /
-    ``llm_selector_effective`` only;
-    :meth:`KaguraClient.update_search_config` returns both ``*_enabled`` /
-    ``*_effective`` pairs in its ``config``; the REST ``GET
-    /api/v1/contexts/{id}/search-config`` route (not wrapped) carries every
-    field. From memory-cloud v0.178.0 (#2980) both MCP replies also carry
-    ``fusion`` and ``fusion_effective``, and from v0.184.0 (#3014) every
-    search-config payload carries ``user_facts_lane``; from v0.190.0 (#3076)
-    they carry ``user_fact_mark_state`` when the server could determine it.
-    Fields newer than this SDK are ignored.
+    The content-chunk and fusion fields are ``None`` when the reply did not
+    carry them — a server older than the field, or a surface that does not
+    send it. :meth:`KaguraClient.update_search_config` returns
+    ``content_chunks_enabled`` / ``content_chunks_effective`` in its
+    ``config``; the REST ``GET /api/v1/contexts/{id}/search-config`` route
+    (not wrapped) carries every field. From memory-cloud v0.178.0 (#2980)
+    both MCP replies also carry ``fusion`` and ``fusion_effective``, and from
+    v0.184.0 (#3014) every search-config payload carries ``user_facts_lane``;
+    from v0.190.0 (#3076) they carry ``user_fact_mark_state`` when the server
+    could determine it. Fields newer than this SDK are ignored.
 
     Attributes:
         fusion: The stored hybrid fusion choice (memory-cloud v0.178.0+,
@@ -257,28 +251,11 @@ class SearchConfig(BaseModel):
             their chunks (v0.112.0+); 0 while the flag is off.
         embedding_provider: Where content goes with chunks on (``openai`` /
             ``self_hosted``).
-        llm_selector_enabled: Deprecated (#357). The stored recall
-            LLM-selector opt-in (v0.115.0+, #2144): before v0.191.0 an MCP
-            :meth:`KaguraClient.recall` could send the context's summaries
-            and attached content to the deployment's judge model. From
-            v0.191.0 (#3077) it is still stored and reported but has no
-            effect, and a later server release drops it (``None`` then).
-        llm_selector_effective: Deprecated. Whether recall acts on the flag
-            (the plan, where the deployment gated it); always ``False`` from
-            v0.191.0.
-        llm_selector_limit: Deprecated. The plan's
-            ``max_llm_selector_contexts``; ``None`` when not gated by plan,
-            and always ``None`` from v0.191.0 (REST).
-        llm_selector_in_use: Deprecated. Contexts of the workspace with the
-            selector on; always 0 from v0.191.0 (REST).
-        llm_selector_disabled_reason: Deprecated. ``plan``, ``cap`` or
-            ``permission``; from v0.191.0 only ``permission`` or ``None``.
-        llm_selector_can_change: Deprecated. Whether the caller may change
-            it.
 
-    The six ``llm_selector_*`` fields stay readable for servers that still
-    send them and read ``None`` from one that does not; this SDK removes them
-    in a later release (#357).
+    The six ``llm_selector_*`` fields of the recall LLM selector are gone
+    (#357, memory-cloud #3077: v0.191.0 reported them with no effect,
+    v0.192.0 removed them). A reply from an older server that still carries
+    them parses: unknown keys are ignored.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -298,12 +275,6 @@ class SearchConfig(BaseModel):
     content_chunks_supported: bool | None = None
     content_chunks_backfill_pending: int | None = None
     embedding_provider: str | None = None
-    llm_selector_enabled: bool | None = None
-    llm_selector_effective: bool | None = None
-    llm_selector_limit: int | None = None
-    llm_selector_in_use: int | None = None
-    llm_selector_disabled_reason: str | None = None
-    llm_selector_can_change: bool | None = None
     fusion: str | None = None
     fusion_effective: str | None = None
     user_facts_lane: bool | None = None
