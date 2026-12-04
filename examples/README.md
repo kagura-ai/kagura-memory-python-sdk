@@ -16,6 +16,7 @@ uv run python examples/<script>.py
 | [`agent_bootstrap.py`](agent_bootstrap.py) | `KaguraClient` / `AgentsClient` | one-call agent session-start rehydration (`get_agent_bootstrap`, MCP + REST; server v0.49.0+) |
 | [`resource_tokens.py`](resource_tokens.py) | `ResourceClient` | resource setup, token lifecycle, single + batch event ingestion |
 | [`files_upload.py`](files_upload.py) | `FilesClient` | upload (bytes + dedup), `download_url`, `list`, `delete` |
+| [`store_turns.py`](store_turns.py) | `KaguraClient` | sends finished conversation turns only while the context's `store_turns` block says `send`, and stops on `store_turns_off`, `store_turns_paused` or a turn-pool quota (server v0.193.0+; reads `KAGURA_CONTEXT_ID` too) |
 | [`operation_history.py`](operation_history.py) | `WorkspaceClient` | session-only operation history, paged by cursor (server v0.154.0+; reads `KAGURA_SERVER` / `KAGURA_SESSION_COOKIE` / `KAGURA_WORKSPACE_ID` instead of an API key) |
 | [`ingest_pdf.py`](ingest_pdf.py) | `FileIngestor` | PDF → overview + section memories + file archive |
 | [`ingest_documents.py`](ingest_documents.py) | `FileIngestor` | text/Markdown/HTML/DOCX/XLSX/PPTX/EPUB → memory graph |

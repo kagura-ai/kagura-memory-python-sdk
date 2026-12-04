@@ -166,9 +166,16 @@ class UsageInfo(BaseModel):
     """Workspace usage and quota information.
 
     ``memories.used`` counts the live rows of this workspace since
-    memory-cloud v0.100.0 (#1946). ``capacity_lock`` is ``None`` unless the
+    memory-cloud v0.100.0 (#1946); from v0.193.0 (#3091) it leaves stored
+    conversation turns out. ``capacity_lock`` is ``None`` unless the
     workspace is over its Free capacity (memory-cloud v0.99.0+), and always
     on older servers.
+
+    ``turn_memories`` (memory-cloud v0.193.0+, #3091) is the workspace's pool
+    of stored conversation turns — live turns against ``turn_memory_limit``,
+    a pool of its own that never counts against ``memories``. The server
+    sends it only where the deployment stores turns or the workspace holds
+    some; ``None`` otherwise and from an older server.
     """
 
     plan: str
@@ -177,6 +184,7 @@ class UsageInfo(BaseModel):
     members: UsageQuota
     mcp_calls_per_day: UsageQuotaLimitOnly
     capacity_lock: CapacityLock | None = None
+    turn_memories: UsageQuota | None = None
 
 
 class SearchConfig(BaseModel):
@@ -295,8 +303,108 @@ class SearchConfig(BaseModel):
     user_fact_mark_state: str | None = None
 
 
+class StoreTurnsBlock(BaseModel):
+    """The ``context.store_turns`` block (memory-cloud v0.193.0+, #3091).
+
+    :meth:`KaguraClient.get_context_info` and :meth:`KaguraClient.bootstrap`
+    (and the agent bootstrap, which shares the context block) carry it only
+    while the context's ``store_turns`` setting is on. It is the sending
+    contract for a client that stores conversation turns: send a turn only
+    when ``send`` is ``True``, as one memory of type ``type`` per finished
+    turn. A missing block — the setting is off, an older server, the
+    ``?profile=google`` / ``microsoft`` views — or one this SDK cannot read
+    reads as ``None``, which means: do not send.
+
+    Attributes:
+        enabled: The stored setting (always ``True`` while the block is
+            present).
+        send: ``True`` when the setting is in effect: send turns now.
+        reason: Why ``send`` is ``False``: ``deployment`` (the deployment
+            does not store turns or does not run the user-fact mark) or
+            ``plan`` (the plan no longer includes the mark); absent, read
+            ``None``, while ``send`` is ``True``. A plain ``str``.
+        type: The memory type a turn is sent as (``conversation``).
+        retention_days: The effective retention period in days: stored
+            turns the user-fact mark did not keep are removed after it.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+    send: bool
+    reason: str | None = None
+    type: str
+    retention_days: int | None = None
+
+
+class StoreTurns(BaseModel):
+    """A context's ``store_turns`` setting (memory-cloud v0.193.0+, #3091).
+
+    The answer of :meth:`MemoryClient.get_store_turns` and
+    :meth:`MemoryClient.set_store_turns` (``GET`` / ``PUT
+    /api/v1/contexts/{id}/store-turns``). Keys a newer server adds are
+    ignored; every field but ``enabled`` and ``send`` reads a default when
+    absent.
+
+    Attributes:
+        enabled: The stored setting.
+        send: Enabled and in effect: a client sends turns now.
+        reason: Why ``send`` is ``False``: ``off`` (the setting is off),
+            ``deployment`` or ``plan`` (on but paused); ``None`` while
+            ``send`` is ``True``. A plain ``str``.
+        type: The memory type a turn is sent as (``conversation``).
+        retention_days: The effective retention period in days.
+        turn_retention_days: The context's own retention period, ``None``
+            when the deployment default applies.
+        retention_default_days: The deployment's default retention period.
+        tombstone_grace_days: Days a removed turn stays restorable before it
+            is erased.
+        changed_at: When the setting last changed.
+        changed_by: Who changed it last (a user id).
+        turn_count: Live stored turns in the context.
+        can_change: Whether this caller could turn it on now (read without
+            locks; the ``PUT`` decides again).
+        disabled_reason: Why ``can_change`` is ``False``: ``permission``,
+            ``deployment``, ``not_private``, ``share_key``, ``plan`` or
+            ``mark_off`` (the context's ``user_fact_mark`` is ``off``). A
+            plain ``str``.
+        notice: The notice to show a person before turning it on, one
+            paragraph per line. It is for a person to read and agree to:
+            never acknowledge it from unattended code.
+        notice_version: The version to send back as ``ack`` once the person
+            agreed.
+        also_changed: Other settings a ``PUT`` changed —
+            ``["user_facts_lane"]`` when turning ``store_turns`` on turned the
+            context's user facts lane on.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+    send: bool
+    reason: str | None = None
+    type: str = "conversation"
+    retention_days: int | None = None
+    turn_retention_days: int | None = None
+    retention_default_days: int | None = None
+    tombstone_grace_days: int | None = None
+    changed_at: datetime | None = None
+    changed_by: str | None = None
+    turn_count: int = 0
+    can_change: bool = False
+    disabled_reason: str | None = None
+    notice: str | None = None
+    notice_version: str | None = None
+    also_changed: list[str] = Field(default_factory=list)
+
+
 class ContextDetail(BaseModel):
-    """Context metadata returned by get_context_info."""
+    """Context metadata returned by get_context_info.
+
+    ``store_turns`` is the :class:`StoreTurnsBlock` (memory-cloud v0.193.0+,
+    #3091), present only while the context stores conversation turns;
+    ``None`` means do not send turns.
+    """
 
     id: str
     name: str
@@ -308,6 +416,12 @@ class ContextDetail(BaseModel):
     embedding_model: str | None = None
     embedding_dimensions: int | None = None
     search_config: SearchConfig = Field(default_factory=SearchConfig)
+    store_turns: StoreTurnsBlock | None = None
+
+    @field_validator("store_turns", mode="before")
+    @classmethod
+    def _unreadable_store_turns_is_none(cls, value: Any) -> StoreTurnsBlock | None:
+        return _validate_or_none(StoreTurnsBlock, value)
 
 
 class WorkspaceInfo(BaseModel):
@@ -330,11 +444,16 @@ class ContextStats(BaseModel):
     reply adds ``by_type_truncated: true`` and ``by_type_total_types`` (the
     number of distinct types stored); both keys are absent when nothing was
     folded. ``details`` stays a plain mapping.
+
+    ``turn_memories`` (memory-cloud v0.193.0+, #3091) counts the context's
+    live stored conversation turns, which ``total_memories`` includes; the
+    server sends it only when there are some (``None`` otherwise).
     """
 
     total_memories: int
     working_memories: int = 0
     persistent_memories: int = 0
+    turn_memories: int | None = None
     details: dict[str, Any] | None = None
 
 
@@ -2570,7 +2689,11 @@ class RememberBatchItemResult(BaseModel):
     ``missing_fields``, ``validation_error``, ``quota_exceeded``,
     ``payload_too_large`` with ``limit`` / ``actual``, ``forbidden``,
     ``dedupe_unavailable``). All plain ``str``; keys a newer server adds
-    stay in ``model_extra``.
+    stay in ``model_extra``. From memory-cloud v0.193.0 (#3091) the error row
+    of a refused stored conversation turn carries ``quota_type``
+    (``turn_memories`` / ``turns_per_day``, with ``quota_exceeded``),
+    ``store_turns_paused`` and ``gate`` (``feature_not_available``) or
+    ``reason`` (``conflict``) there.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -2837,7 +2960,9 @@ class SessionRollbackItem(BaseModel):
     ``forgotten``); ``action`` is ``forget``, ``restore``, ``unforget`` or
     ``skip`` with a ``cause`` (``modified_since``, ``merged_by_sleep``,
     ``deleted_by_other``, ``resource_row``, ``not_permitted`` (v0.134.0+,
-    #2432), ``prior_erased``, ``already_forgotten``, ...). ``fields`` are the
+    #2432), ``prior_erased``, ``already_forgotten``, and from v0.193.0
+    (#3091) ``turn_not_private`` / ``turn_pool_full`` for a stored
+    conversation turn left deleted, ...). ``fields`` are the
     fields a ``restore`` puts back. Plain ``str`` throughout.
     """
 

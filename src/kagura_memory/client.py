@@ -746,7 +746,20 @@ class KaguraClient:
                 summary already holds the whole fact, put one short line
                 naming the evidence or source here (memory-cloud#1936).
             type: Memory type. Server validates against its own vocabulary;
-                the SDK passes through.
+                the SDK passes through. ``"conversation"`` is the type of a
+                stored conversation turn (memory-cloud v0.193.0+, #3091):
+                where the context's ``store_turns`` setting is on and in
+                effect the write is stored as a turn — a pool of its own,
+                kept out of the lists and the automated passes, removed after
+                the retention period unless the user-fact mark kept it — and
+                it may carry no ``delivery_mode="always"``, no
+                ``details["tool_trigger"]``, no ``supersedes``,
+                ``linked_memory_ids`` or ``linked_source_uris``
+                (``validation_error``). With the setting off it is stored as
+                an ordinary memory and the reply's ``lint`` starts with
+                ``store_turns_off``; on but paused, nothing is stored (see
+                ``Raises``). Send a turn only when the context's
+                :class:`~kagura_memory.models.StoreTurnsBlock` says ``send``.
             importance: Importance score (0.0-1.0).
             tags: Optional tags: at most 50, each at most 100 characters —
                 the caps memory-cloud v0.82.0+ enforces on a write
@@ -865,8 +878,13 @@ class KaguraClient:
             differently from the server; ``user_fact_type`` (v0.189.0+,
             #3068): the summary opens by stating something about the user,
             the ``type`` is none of ``fact``, ``preference``, ``event``,
-            ``time``, ``feedback``, ``decision`` and ``needs-decision``, and
-            the memory is no ``details.tool_trigger`` guardrail). The set is
+            ``time``, ``feedback``, ``decision``, ``needs-decision`` and,
+            from v0.193.0, ``conversation``, and the memory is no
+            ``details.tool_trigger`` guardrail); ``store_turns_off``
+            (v0.193.0+, #3091): a ``type="conversation"`` write reached a
+            context whose ``store_turns`` setting is off and was stored as an
+            ordinary memory — a client that sends turns stops for the
+            session on it. The set is
             open: a newer server may add codes, so branch on the ones you
             know and show the ``hint`` of any other. The memory is stored
             either way; act on a hint with :meth:`update_memory`. Since
@@ -908,9 +926,21 @@ class KaguraClient:
                 to clean up.
             KaguraFeatureNotAvailableError: ``feature == "contexts"``: the
                 context has no writable slot because the plan dropped below
-                the workspace's contexts (v0.100.0+); reads keep working.
+                the workspace's contexts (v0.100.0+); reads keep working. A
+                ``type="conversation"`` write to a context whose
+                ``store_turns`` setting is on but paused (v0.193.0+):
+                ``store_turns_paused`` is ``"deployment"`` or ``"plan"`` and
+                nothing was stored.
+            KaguraQuotaError: ``quota_type`` ``turn_memories`` (the
+                workspace's pool of stored turns is full) or ``turns_per_day``
+                (with ``resets_at``) for a stored turn (v0.193.0+); other
+                writes are not affected.
             KaguraError: Server-side rejection, e.g. ``permission_denied`` or
-                ``validation_error`` for a guardrail write, or ``code ==
+                ``validation_error`` for a guardrail write (or a stored turn
+                that carries a pin, guardrail, supersede or link), ``code ==
+                "conflict"`` with ``details["reason"] ==
+                "store_turns_changed"`` (the setting changed while a turn was
+                written; nothing stored), or ``code ==
                 "payload_too_large"`` for a memory over 1 MB across summary,
                 context_summary, content and details (v0.108.0+, with
                 ``limit`` / ``actual`` in ``details``; older servers send an
@@ -3223,6 +3253,7 @@ class KaguraClient:
         include: list[BootstrapComponentName] | None = None,
         max_chars: int | None = None,
         format: BootstrapFormat | None = None,
+        include_turns: bool | None = None,
     ) -> BootstrapResponse:
         """Open an interactive session on one context in one call.
 
@@ -3259,9 +3290,18 @@ class KaguraClient:
                 ``max_chars`` 10,000 and ``"full"`` otherwise. Needs
                 memory-cloud v0.115.0+ (#2126): v0.93.0-v0.114.x refuse the
                 argument (``invalid_argument``).
+            include_turns: ``True`` lists stored conversation turns in the
+                ``changes`` lane too; the server leaves them out by default
+                (memory-cloud v0.193.0+, #3091). Sent only when not ``None``;
+                v0.93.0-v0.192.x refuse it (``invalid_argument``).
 
         Returns:
-            :class:`~kagura_memory.models.BootstrapResponse`. Since
+            :class:`~kagura_memory.models.BootstrapResponse`. From v0.193.0
+            (#3091) ``context.store_turns`` is the
+            :class:`~kagura_memory.models.StoreTurnsBlock` while the context
+            stores conversation turns: read it once per session and send
+            turns only when its ``send`` is ``True`` (``None`` means do not
+            send). Since
             memory-cloud v0.142.0 (#2615) ``plan_headroom`` lists every plan
             dimension at 80 % or more of its limit on every call. Since
             v0.161.0 (#2762) ``notices`` may carry service notices from the
@@ -3316,6 +3356,8 @@ class KaguraClient:
                     'pass format="index" (or omit format) under it'
                 )
             arguments["format"] = format
+        if include_turns is not None:
+            arguments["include_turns"] = include_turns
         result = await self._call_tool_checked("bootstrap", arguments)
         return parse_response(BootstrapResponse, result, operation="bootstrap")
 
@@ -3331,6 +3373,7 @@ class KaguraClient:
         session_id: str | None = None,
         by_me: bool | None = None,
         max_chars: int | None = None,
+        include_turns: bool | None = None,
     ) -> ChangesSinceResponse:
         """List what changed in a context since a time, oldest first.
 
@@ -3362,6 +3405,10 @@ class KaguraClient:
                 ``rollback_session(since=...)`` would address.
             max_chars: Reply budget in characters, 10,000-100,000 (server
                 default 20,000); a cut page sets ``truncated``.
+            include_turns: ``True`` lists the events of stored conversation
+                turns too; the server leaves them out by default
+                (memory-cloud v0.193.0+, #3091). Sent only when not ``None``;
+                v0.93.0-v0.192.x refuse it (``invalid_argument``).
 
         Returns:
             :class:`~kagura_memory.models.ChangesSinceResponse`; call again
@@ -3398,6 +3445,8 @@ class KaguraClient:
         if max_chars is not None:
             _validate_max_chars(max_chars)
             arguments["max_chars"] = max_chars
+        if include_turns is not None:
+            arguments["include_turns"] = include_turns
         result = await self._call_tool_checked("changes_since", arguments)
         return parse_response(ChangesSinceResponse, result, operation="changes_since")
 
@@ -3412,6 +3461,7 @@ class KaguraClient:
         limit: int | None = None,
         include_details: bool = False,
         max_chars: int | None = None,
+        include_turns: bool | None = None,
     ) -> ListMatchingResponse:
         """List every live memory of a context that matches exact filters.
 
@@ -3455,13 +3505,23 @@ class KaguraClient:
                 ``details_omitted``). Sent only when ``True``.
             max_chars: Reply budget in characters, 10,000-100,000 (server
                 default 20,000); a cut page sets ``truncated``.
+            include_turns: ``True`` lists stored conversation turns too
+                (memory-cloud v0.193.0+, #3091); the server leaves them out
+                unless ``filters`` has ``include_turns: true`` or a ``type``
+                naming ``conversation``. Sent as ``filters["include_turns"]``
+                only when not ``None``; a ``filters`` that already has another
+                ``include_turns`` is a ``ValueError``. A server before
+                v0.193.0 refuses the filter (``validation_error``, unknown
+                filter).
 
         Returns:
             :class:`~kagura_memory.models.ListMatchingResponse`; call again
             with ``cursor=result.next_cursor`` while ``result.has_more``.
 
         Raises:
-            ValueError: ``max_chars`` is out of range (before any request).
+            ValueError: ``max_chars`` is out of range, or ``include_turns``
+                disagrees with ``filters["include_turns"]`` (before any
+                request).
             KaguraNotFoundError: The context does not exist or is not
                 accessible.
             KaguraError: Another server-side refusal (``validation_error``:
@@ -3471,6 +3531,14 @@ class KaguraClient:
                 (``operation="list"``).
         """
         arguments: dict[str, Any] = {"context_id": context_id}
+        if include_turns is not None:
+            given = (filters or {}).get("include_turns", include_turns)
+            if given is not include_turns:
+                raise ValueError(
+                    f"include_turns={include_turns!r} disagrees with "
+                    f"filters['include_turns']={given!r}"
+                )
+            filters = {**(filters or {}), "include_turns": include_turns}
         if filters is not None:
             arguments["filters"] = filters
         if order_by is not None:
@@ -3553,7 +3621,13 @@ class KaguraClient:
             per item. Check ``failed`` / ``candidates`` / ``skipped`` and
             each row's ``status``; on ``committed_after_timeout`` every item
             is stored — do not resend. ``lint`` (v0.156.0+) names the
-            batch-level keys the server took from the items.
+            batch-level keys the server took from the items. An item of type
+            ``conversation`` follows :meth:`remember`'s stored-turn rules
+            (memory-cloud v0.193.0+, #3091): its row's ``lint`` may hold
+            ``store_turns_off``, and a refused one is an ``error`` row
+            carrying ``quota_type`` (``turn_memories`` / ``turns_per_day``),
+            ``store_turns_paused`` with ``gate``, or a conflict's ``reason``
+            (the row's ``model_extra``).
 
         Raises:
             ValueError: ``items`` is empty or holds more than 50 items, an
@@ -3738,7 +3812,10 @@ class KaguraClient:
         restored and re-embedded. A memory someone else changed since, Sleep
         merged, a resource row or one the caller may not write
         (``not_permitted``, v0.134.0+, #2432) is skipped with a cause, never
-        half-reverted. Only the caller's own writes (same user or a linked
+        half-reverted. From v0.193.0 (#3091) a forgotten stored conversation
+        turn stays deleted when its context is no longer private or has a
+        share key (cause ``turn_not_private``) or the turn pool has no room
+        (``turn_pool_full``). Only the caller's own writes (same user or a linked
         account, same agent credential); a context owner may name any
         session. Needs the context editor role. A call handles at most 500
         events (100 restores): ``status == "in_progress"`` with
@@ -3949,6 +4026,9 @@ class KaguraClient:
         resource_id: str | None = None,
         is_public: bool | None = None,
         is_locked: bool | None = None,
+        *,
+        store_turns: bool | None = None,
+        store_turns_ack: str | None = None,
     ) -> dict[str, Any]:
         """Update an existing context's settings.
 
@@ -3973,14 +4053,64 @@ class KaguraClient:
                 refused with ``cannot_make_private`` while it has a
                 ``resource_id``.
             is_locked: Lock/unlock context. Locked contexts cannot be deleted.
+            store_turns: Store whole conversation turns in this context
+                (memory-cloud v0.193.0+, #3091): while on, a connected client
+                stores every finished turn, the user's message and the
+                assistant's reply unchanged, as a memory of type
+                ``conversation``, and each is sent to the deployment's judge
+                model. ``True`` without ``store_turns_ack`` changes nothing
+                and **returns** ``{"status": "notice", "notice",
+                "notice_version", "message"}`` (not an error): show
+                ``notice`` to the person whose conversations would be stored
+                and, only once they agree, call again with ``store_turns=True,
+                store_turns_ack=<notice_version>``. Never acknowledge it from
+                unattended code. Turning it on also turns the user facts lane
+                on (the success reply adds ``also_changed:
+                ["user_facts_lane"]`` and the ``store_turns`` block); turning
+                it off deletes nothing. The context owner or a workspace
+                owner/admin with a user credential (an agent credential is
+                refused); a private context only (see ``Raises``). Not on the
+                ``?profile=google`` / ``microsoft`` views
+                (``validation_error``). The retention period is set over REST
+                (:meth:`MemoryClient.set_store_turns
+                <kagura_memory.memory_client.MemoryClient.set_store_turns>`)
+                or in the web UI. Keyword-only, sent only when not ``None``;
+                v0.82.0-v0.192.x refuse it (``invalid_argument``).
+            store_turns_ack: The ``notice_version`` of the notice the person
+                agreed to; only with ``store_turns=True`` (``ValueError``
+                otherwise, the server's ``validation_error``). Keyword-only.
 
         Returns:
-            Updated context dict.
+            Updated context dict — or, for ``store_turns=True`` without a
+            matching ``store_turns_ack``, the ``status: "notice"`` reply
+            described above, with nothing in the call applied: check
+            ``result["status"]``. From v0.193.0 a call with ``store_turns``
+            carries the ``store_turns`` block while the setting is on (see
+            :class:`~kagura_memory.models.StoreTurnsBlock`).
 
         Raises:
+            ValueError: ``store_turns_ack`` without ``store_turns=True``
+                (before any request).
             KaguraFeatureNotAvailableError: ``is_public=True`` on a plan
-                without the ``public_contexts`` feature.
+                without the ``public_contexts`` feature; ``store_turns=True``
+                where the deployment does not store turns or run the
+                user-fact mark (``gate == "deployment"``) or the plan lacks
+                the mark (``gate == "plan"``).
+            KaguraError: ``code == "conflict"`` with ``details["reason"]``:
+                ``store_turns_private_only`` (turning it on in a context that
+                is shared, public, has a resource id or is a connector
+                destination, or in the same call that makes it so),
+                ``store_turns_share_key`` (revoke the share keys first),
+                ``store_turns_mark_off`` (the context's ``user_fact_mark`` is
+                ``off``), ``store_turns_changed`` (the context changed hands
+                meanwhile), and from v0.193.0 ``store_turns_on`` /
+                ``stored_turns_remain`` when making a context that stores (or
+                still holds) turns public or giving it a resource id;
+                ``"permission_denied"`` (not the owner, or an agent
+                credential).
         """
+        if store_turns_ack is not None and store_turns is not True:
+            raise ValueError("store_turns_ack is sent only with store_turns=True")
         arguments: dict[str, Any] = {"context_id": context_id}
         if display_name is not None:
             arguments["display_name"] = display_name
@@ -3996,6 +4126,10 @@ class KaguraClient:
             arguments["is_public"] = is_public
         if is_locked is not None:
             arguments["is_locked"] = is_locked
+        if store_turns is not None:
+            arguments["store_turns"] = store_turns
+        if store_turns_ack is not None:
+            arguments["store_turns_ack"] = store_turns_ack
         return await self._call_tool_checked("update_context", arguments)
 
     async def setup_resource(
@@ -4109,7 +4243,11 @@ class KaguraClient:
         Raises:
             ValueError: If source_id and target_id are the same.
             KaguraError: Server-side rejection, e.g. ``delete_source`` on the
-                default context.
+                default context, or (memory-cloud v0.193.0+, #3091) ``code ==
+                "conflict"`` with ``details["reason"]`` ``store_turns_on`` (a
+                context that stores conversation turns is neither merged nor
+                merged into) or ``stored_turns_remain`` (the source still
+                holds stored turns).
         """
         if source_id == target_id:
             raise ValueError("source_id and target_id must be different")
@@ -4334,7 +4472,10 @@ class KaguraClient:
 
         Since memory-cloud v0.100.0 (#1946) ``memories.used`` counts the live
         rows of this workspace, the figure the memory quota and the capacity
-        lock read; the quota gate counted across workspaces before.
+        lock read; the quota gate counted across workspaces before. From
+        v0.193.0 (#3091) stored conversation turns count in a pool of their
+        own, ``turn_memories`` (sent where the deployment stores turns or the
+        workspace holds some), and not in ``memories``.
 
         Returns:
             UsageInfo with plan, memories, contexts, members, and MCP call limits.
@@ -4358,6 +4499,10 @@ class KaguraClient:
             instructions — plus, on memory-cloud v0.74.0+, the ``guardrails``
             block (the context's tool guardrails for hookless clients; see
             :class:`~kagura_memory.models.ContextInfo` for its three states).
+            From v0.193.0 (#3091) ``context.store_turns``
+            (:class:`~kagura_memory.models.StoreTurnsBlock`) while the context
+            stores conversation turns — send turns only when its ``send`` is
+            ``True`` — and ``stats.turn_memories`` when it holds some.
         """
         arguments: dict[str, Any] = {
             "context_id": context_id,
@@ -4820,6 +4965,7 @@ class KaguraClient:
         lat_max: float | None = None,
         lon_min: float | None = None,
         lon_max: float | None = None,
+        include_turns: bool | None = None,
     ) -> MemoryListResponse:
         """List memories with optional substring, facet, time-window and bbox filters.
 
@@ -4870,6 +5016,11 @@ class KaguraClient:
                 selects the antimeridian-crossing box (``lon >= lon_min OR
                 lon <= lon_max``) rather than an empty one.
             lon_max: Upper longitude bound (-180 to 180).
+            include_turns: ``True`` lists stored conversation turns too
+                (memory-cloud v0.193.0+, #3091); the server leaves them out
+                unless this is set or ``type`` is ``"conversation"``.
+                Keyword-only, sent only when not ``None``; an older server
+                ignores the parameter.
 
         Returns:
             :class:`MemoryListResponse` with ``memories`` (ordered per
@@ -4925,6 +5076,8 @@ class KaguraClient:
             if bound is not None:
                 validate_coordinate(key, bound, max_abs)
                 params[key] = bound
+        if include_turns is not None:
+            params["include_turns"] = include_turns
         return await self._rest_get(
             "/api/v1/memory/list",
             MemoryListResponse,

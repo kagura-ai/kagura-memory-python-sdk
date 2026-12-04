@@ -485,6 +485,46 @@ once per person; `?notices=off` on the MCP URL keeps a headless connection from 
 (`kagura-mcp --notices off` and `kagura setup … --notices off` set it; see
 [Claude Code integration](#claude-code-integration)).
 
+#### Stored conversation turns (server v0.193.0+)
+
+A context's owner can turn on `store_turns`: while it is on, a connected client stores every
+finished conversation turn, the user's message and the reply, unchanged, as a memory of type
+`conversation` (a private context only; each stored turn is also sent to the deployment's judge
+model). The context says whether to send: `bootstrap` and `get_context_info` carry
+`context.store_turns` (`StoreTurnsBlock`) only while the setting is on, and a client sends turns
+only when the block is there and `send` is true. [`examples/store_turns.py`](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/examples/store_turns.py)
+is a small client that follows that contract:
+
+```python
+async with KaguraClient() as client:
+    start = await client.bootstrap("ctx-uuid", include=["pinned"], format="index", max_chars=5000)
+    block = start.context.store_turns if start.context else None   # None: do not send
+    if block and block.send:
+        reply = await client.update_memory(
+            "ctx-uuid", external_id=f"{session_id}:{turn_index}",  # a retry replaces, not duplicates
+            summary=user_message[:120], content=f"User: {user_message}\n\nAssistant: {answer}",
+            type=block.type,
+        )
+        # Stop for the session on the lint code store_turns_off, a KaguraFeatureNotAvailableError
+        # whose store_turns_paused is set, or a KaguraQuotaError whose quota_type is
+        # turn_memories or turns_per_day.
+```
+
+Turning the setting on needs a person to read and accept a notice; never do it from unattended
+code. On MCP, `update_context(ctx, store_turns=True)` changes nothing and **returns**
+`{"status": "notice", "notice", "notice_version", "message"}`; once the person agrees, call it
+again with `store_turns_ack=<notice_version>`. Over REST, `MemoryClient.set_store_turns(ctx,
+enabled=True)` raises `KaguraStoreTurnsNoticeError` (`notice`, `notice_version`) and takes
+`ack=`; `MemoryClient.get_store_turns(ctx)` reads the setting, the retention period, the count of
+stored turns and whether the caller could turn it on. The retention period (1-365 days,
+`turn_retention_days=`, or `reset_turn_retention=True` for the default) is set over REST or in
+the web UI only. Stored turns count in a pool of their own (`UsageInfo.turn_memories`,
+`ContextStats.turn_memories`) and are left out of `list_matching`, `list_memories`,
+`changes_since` and the `bootstrap` changes unless `include_turns=True`; `recall` returns them.
+Every new argument is sent only when set: a server from 0.82.0 before 0.193.0 refuses
+`store_turns` / `include_turns` on MCP (`invalid_argument`), the `list` tool refuses the filter
+(`validation_error`), and the REST route answers 404 there.
+
 #### Agent bootstrap — one-call session-start rehydration (v0.37.0, server v0.49.0+)
 
 `get_agent_bootstrap` composes the primitives above (context guide + pinned +
@@ -825,7 +865,7 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
-| [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | `update_search_config(user_fact_mark=)`, `SearchConfig.user_fact_mark`, `kagura context search-config --user-fact-mark` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
+| [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | Stored conversation turns: `update_context(store_turns=, store_turns_ack=)`, `MemoryClient.get_store_turns` / `set_store_turns`, the `context.store_turns` block, `include_turns`, the turn pool; `update_search_config(user_fact_mark=)` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
 | [0.52.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0520) | 0.191.0 | `llm_selector_enabled` and `--[no-]llm-selector` deprecated (no effect from 0.191.0; sent only when given); `SearchConfig.user_fact_mark_state` and `ServerFeatures.user_fact_mark_require_plan` (0.190.0); user facts may be of any type while the user-fact mark runs (0.189.0); `RollbackSummary`, `IndexerStatusResponse` and `SleepReport` keep their newer fields |
 | [0.51.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0510) | 0.184.0 | The user facts lane: `update_search_config(user_facts_lane=)`, `SearchConfig.user_facts_lane` and `kagura context search-config --user-facts-lane`; `recall` passes the reply's `user_facts` rows through and `kagura recall` lists them on stderr (0.184.0) |
 | [0.50.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0500) | 0.182.0 | `recall(order="date")` and `kagura recall --order`: the same results oldest first, each row with `date` and `date_source` (0.182.0) |
@@ -1481,6 +1521,7 @@ scope the server lists, `memory:admin` and `memory:delete` included.
 | Tool guardrails (load_guardrails, remember/update_memory `tool_trigger=`, get_context_info `guardrails`) | `KaguraClient` / `MemoryClient` | MCP + REST | API Key |
 | Guardrail digest (`AGENTS.md` export block / server-instructions preview) | `MemoryClient` | REST | API Key |
 | Context (create/update/list/delete/get_context_info; list_contexts paged with `cursor` / `limit`, another workspace with `workspace_id`) | `KaguraClient` | MCP | API Key |
+| Stored conversation turns (update_context `store_turns=` / `store_turns_ack=`, the `context.store_turns` block, `include_turns` on the lists; get_store_turns / set_store_turns with the retention period) | `KaguraClient` / `MemoryClient` | MCP + REST | API Key |
 | Account workspaces (list_workspaces — role, current, usable) | `KaguraClient` | MCP | API Key |
 | Workspace (get_usage) | `KaguraClient` | MCP | API Key |
 | Workspace operation history (list_operation_history — owner/admin, Pro/Max) | `WorkspaceClient` | REST API | Web session |

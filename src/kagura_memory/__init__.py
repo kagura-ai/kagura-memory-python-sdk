@@ -25,6 +25,7 @@ from .exceptions import (
     KaguraRateLimitError,
     KaguraResponseError,
     KaguraServiceUnavailableError,
+    KaguraStoreTurnsNoticeError,
     KaguraVersionConflictError,
 )
 from .files_client import FilesClient
@@ -149,6 +150,8 @@ from .models import (
     SleepReportDetail,
     SleepReportSource,
     SleepRunStatus,
+    StoreTurns,
+    StoreTurnsBlock,
     TagInfo,
     ToolDescriptions,
     ToolTrigger,
@@ -184,6 +187,8 @@ __all__ = [
     "CapacityLock",
     "SearchConfig",
     "UserFactMark",
+    "StoreTurns",
+    "StoreTurnsBlock",
     "ContextDetail",
     "WorkspaceInfo",
     "ContextStats",
@@ -337,6 +342,7 @@ __all__ = [
     "KaguraRateLimitError",
     "KaguraNotFoundError",
     "KaguraVersionConflictError",
+    "KaguraStoreTurnsNoticeError",
     "KaguraResponseError",
     "KaguraQuotaError",
     "KaguraFeatureNotAvailableError",

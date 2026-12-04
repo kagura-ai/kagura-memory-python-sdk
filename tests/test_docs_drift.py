@@ -21,11 +21,13 @@ from kagura_memory import (
     FilesClient,
     IndexerStatusResponse,
     KaguraClient,
+    MemoryClient,
     ResourceClient,
     RollbackSummary,
     SearchConfig,
     ServerFeatures,
     SleepReport,
+    StoreTurnsBlock,
     TagInfo,
     WorkspaceClient,
 )
@@ -391,6 +393,22 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
             ],
         ),
         (SearchConfig, ["user_fact_mark", "context_off", "v0.193.0", "#3095"]),
+        # #361: stored conversation turns (memory-cloud v0.193.0, #3091).
+        (
+            KaguraClient.update_context,
+            ["store_turns_ack", '"notice"', "notice_version", "unattended", "v0.193.0"],
+        ),
+        (KaguraClient.remember, ["store_turns_off", "store_turns_paused", "turns_per_day"]),
+        (KaguraClient.bootstrap, ["include_turns", "StoreTurnsBlock", "#3091"]),
+        (KaguraClient.changes_since, ["include_turns", "v0.193.0"]),
+        (KaguraClient.list_matching, ["include_turns", "validation_error"]),
+        (KaguraClient.list_memories, ["include_turns", "v0.193.0"]),
+        (KaguraClient.rollback_session, ["turn_not_private", "turn_pool_full"]),
+        (
+            MemoryClient.set_store_turns,
+            ["KaguraStoreTurnsNoticeError", "unattended", "reset_turn_retention", "1-365"],
+        ),
+        (StoreTurnsBlock, ["send", "do not send", "v0.193.0"]),
         (KaguraClient.recall, ["user_fact_mark_state"]),
         # #350: list_workspaces and list_contexts(workspace_id) (memory-cloud v0.177.0, #2972).
         (
@@ -706,17 +724,28 @@ def test_compat_0_53_section() -> None:
         "`kagura context search-config --user-fact-mark`",
         "`SearchConfig.user_fact_mark`",
         "`context_off`",
+        "`update_context(store_turns=, store_turns_ack=)`",
+        "`MemoryClient.get_store_turns` / `set_store_turns`",
+        "`StoreTurnsBlock`",
+        "`include_turns`",
+        "`UsageInfo.turn_memories`",
+        "`KaguraFeatureNotAvailableError.store_turns_paused`",
     ):
         assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
     issues = re.findall(r"kagura-memory-python-sdk/issues/(\d+)", section)
-    for issue in ("357", "360"):
+    for issue in ("357", "360", "361"):
         assert issue in issues, f"the 0.53.0 section does not link SDK #{issue}"
-    for issue in ("3077", "3088", "3095"):
+    for issue in ("3077", "3088", "3091", "3095"):
         assert f"memory-cloud/issues/{issue})" in section, f"the section lacks memory-cloud#{issue}"
     for term in (
         "invalid_argument",
         "SDK 0.52.0 is the last release",
         "older server that still carries the selector keys parses",
+        "store_turns_notice_required",
+        "KaguraStoreTurnsNoticeError",
+        "turn_not_private",
+        "store_turns_off",
+        "examples/store_turns.py",
         "No call was made",
     ):
         assert term in section, f"the section lacks {term!r}"
