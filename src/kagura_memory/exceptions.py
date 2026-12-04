@@ -270,6 +270,35 @@ class KaguraVersionConflictError(KaguraError):
         return _str_detail(self, "memory_id")
 
 
+class KaguraStoreTurnsNoticeError(KaguraError):
+    """Turning ``store_turns`` on needs a person's acknowledgement (memory-cloud v0.193.0+).
+
+    ``MemoryClient.set_store_turns(enabled=True)`` without ``ack`` — or with
+    an ``ack`` that is not the current notice's version — changes nothing,
+    and the server answers ``409 RES-002`` with ``details.reason ==
+    "store_turns_notice_required"`` and the notice (#3091). Show
+    :attr:`notice` to the person whose conversations would be stored; only
+    once they agree, call again with ``ack=`` :attr:`notice_version`. Never
+    acknowledge it from unattended code.
+
+    The MCP twin, ``KaguraClient.update_context(store_turns=True)``, does not
+    raise: it returns ``{"status": "notice", "notice", "notice_version",
+    "message"}``.
+
+    ``code`` is ``"RES-002"`` and ``details`` keeps what the server sent.
+    """
+
+    @property
+    def notice(self) -> str | None:
+        """The notice to show, one paragraph per line."""
+        return _str_detail(self, "notice")
+
+    @property
+    def notice_version(self) -> str | None:
+        """The version to send back as ``ack`` once the person agreed."""
+        return _str_detail(self, "notice_version")
+
+
 def _int_detail(err: KaguraError, key: str) -> int | None:
     value = getattr(err, "details", {}).get(key)
     # bool is a subclass of int, but True is never a version.
@@ -458,6 +487,17 @@ class KaguraFeatureNotAvailableError(KaguraError):
         self.current_plan = current_plan
         self.gate = gate
         self.details = dict(details or {})
+
+    @property
+    def store_turns_paused(self) -> str | None:
+        """Why a stored conversation turn was refused (memory-cloud v0.193.0+, #3091).
+
+        ``"deployment"`` or ``"plan"`` when a write of type ``conversation``
+        reached a context whose ``store_turns`` setting is on but paused
+        (nothing was stored); ``None`` for every other refusal. A client
+        stops sending turns for the session on it.
+        """
+        return _str_detail(self, "store_turns_paused")
 
 
 class KaguraCapacityLockedError(KaguraError):

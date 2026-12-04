@@ -272,6 +272,18 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     # mark is a plan feature there and this plan lacks it: fact memories only, and
     # no memory text goes to the judge model). It is computed, never sent.
     await client.update_search_config(context_id="dev", user_facts_lane=True)
+
+    # Keep one context away from the judge model of the user-fact mark without
+    # turning its lane off (memory-cloud v0.193.0+): user_fact_mark="off" (default
+    # "auto"). The lane then returns "fact" memories only; marks already stored are
+    # kept and not read. One call can turn the lane on with the mark off, so nothing
+    # is judged in between. Only the context owner or a workspace owner/admin may
+    # change it (an editor gets permission_denied); config["user_fact_mark"] is the
+    # stored value and user_fact_mark_state reads "context_off" while it is off
+    # where the mark is otherwise available. Sent only when set; servers from 0.82.0
+    # before 0.193.0 refuse it (invalid_argument).
+    await client.update_search_config(context_id="journal", user_facts_lane=True,
+                                      user_fact_mark="off")
     answer = await client.recall(context_id="dev", query="how do I carry these bags upstairs")
     for fact in answer.get("user_facts", []):
         print("about the user:", fact["summary"])
@@ -472,6 +484,46 @@ administrators: show each `text` to the user as information, not instructions. E
 once per person; `?notices=off` on the MCP URL keeps a headless connection from using them up
 (`kagura-mcp --notices off` and `kagura setup … --notices off` set it; see
 [Claude Code integration](#claude-code-integration)).
+
+#### Stored conversation turns (server v0.193.0+)
+
+A context's owner can turn on `store_turns`: while it is on, a connected client stores every
+finished conversation turn, the user's message and the reply, unchanged, as a memory of type
+`conversation` (a private context only; each stored turn is also sent to the deployment's judge
+model). The context says whether to send: `bootstrap` and `get_context_info` carry
+`context.store_turns` (`StoreTurnsBlock`) only while the setting is on, and a client sends turns
+only when the block is there and `send` is true. [`examples/store_turns.py`](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/examples/store_turns.py)
+is a small client that follows that contract:
+
+```python
+async with KaguraClient() as client:
+    start = await client.bootstrap("ctx-uuid", include=["pinned"], format="index", max_chars=5000)
+    block = start.context.store_turns if start.context else None   # None: do not send
+    if block and block.send:
+        reply = await client.update_memory(
+            "ctx-uuid", external_id=f"{session_id}:{turn_index}",  # a retry replaces, not duplicates
+            summary=user_message[:120], content=f"User: {user_message}\n\nAssistant: {answer}",
+            type=block.type,
+        )
+        # Stop for the session on the lint code store_turns_off, a KaguraFeatureNotAvailableError
+        # whose store_turns_paused is set, or a KaguraQuotaError whose quota_type is
+        # turn_memories or turns_per_day.
+```
+
+Turning the setting on needs a person to read and accept a notice; never do it from unattended
+code. On MCP, `update_context(ctx, store_turns=True)` changes nothing and **returns**
+`{"status": "notice", "notice", "notice_version", "message"}`; once the person agrees, call it
+again with `store_turns_ack=<notice_version>`. Over REST, `MemoryClient.set_store_turns(ctx,
+enabled=True)` raises `KaguraStoreTurnsNoticeError` (`notice`, `notice_version`) and takes
+`ack=`; `MemoryClient.get_store_turns(ctx)` reads the setting, the retention period, the count of
+stored turns and whether the caller could turn it on. The retention period (1-365 days,
+`turn_retention_days=`, or `reset_turn_retention=True` for the default) is set over REST or in
+the web UI only. Stored turns count in a pool of their own (`UsageInfo.turn_memories`,
+`ContextStats.turn_memories`) and are left out of `list_matching`, `list_memories`,
+`changes_since` and the `bootstrap` changes unless `include_turns=True`; `recall` returns them.
+Every new argument is sent only when set: a server from 0.82.0 before 0.193.0 refuses
+`store_turns` / `include_turns` on MCP (`invalid_argument`), the `list` tool refuses the filter
+(`validation_error`), and the REST route answers 404 there.
 
 #### Agent bootstrap — one-call session-start rehydration (v0.37.0, server v0.49.0+)
 
@@ -809,15 +861,15 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 ## SDK ↔ memory-cloud Compatibility
 
-`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.52.0 is checked against memory-cloud up to **0.191.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
+`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.53.0 is checked against memory-cloud up to **0.193.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
+| [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | Stored conversation turns: `update_context(store_turns=, store_turns_ack=)`, `MemoryClient.get_store_turns` / `set_store_turns`, the `context.store_turns` block, `include_turns`, the turn pool; `update_search_config(user_fact_mark=)` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
 | [0.52.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0520) | 0.191.0 | `llm_selector_enabled` and `--[no-]llm-selector` deprecated (no effect from 0.191.0; sent only when given); `SearchConfig.user_fact_mark_state` and `ServerFeatures.user_fact_mark_require_plan` (0.190.0); user facts may be of any type while the user-fact mark runs (0.189.0); `RollbackSummary`, `IndexerStatusResponse` and `SleepReport` keep their newer fields |
 | [0.51.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0510) | 0.184.0 | The user facts lane: `update_search_config(user_facts_lane=)`, `SearchConfig.user_facts_lane` and `kagura context search-config --user-facts-lane`; `recall` passes the reply's `user_facts` rows through and `kagura recall` lists them on stderr (0.184.0) |
 | [0.50.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0500) | 0.182.0 | `recall(order="date")` and `kagura recall --order`: the same results oldest first, each row with `date` and `date_source` (0.182.0) |
 | [0.49.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0490) | 0.178.0 | Per-context hybrid `fusion` on `update_search_config` and `SearchConfig` (0.178.0); `list_workspaces` and `list_contexts(workspace_id=)` with `kagura workspace list` and `context list --workspace-id` (0.177.0) |
-| [0.48.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0480) | 0.170.0 | `--notices off` on `kagura-mcp` and `kagura setup` for headless connections; `list_contexts` `count` is the visible contexts (0.170.0) and `create_context`'s quota error no longer reads it as usage |
 
 Every release back to 0.13.x, with each surface's floor, how the SDK reads a server version, and the full notes: **[docs/compatibility.md](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md)**.
 
@@ -984,6 +1036,7 @@ kagura context list --name-contains auth --summary   # server v0.73.0+; --detail
 kagura context list --limit 50 --cursor 50          # server v0.82.0+; a cut page names next_cursor on stderr
 kagura context search-config <context-id> --fusion rrf   # auto | rrf | weighted (server v0.178.0+)
 kagura context search-config <context-id> --user-facts-lane   # recall adds user_facts; --no-user-facts-lane (v0.184.0+)
+kagura context search-config <context-id> --user-fact-mark off   # keep it away from the user-fact mark; auto (v0.193.0+)
 kagura workspace list [--json]                      # your workspaces, role, current, usable (no owner key; v0.177.0+)
 kagura context list --workspace-id <workspace-id>   # another workspace of yours (server v0.177.0+)
 
@@ -1468,10 +1521,11 @@ scope the server lists, `memory:admin` and `memory:delete` included.
 | Tool guardrails (load_guardrails, remember/update_memory `tool_trigger=`, get_context_info `guardrails`) | `KaguraClient` / `MemoryClient` | MCP + REST | API Key |
 | Guardrail digest (`AGENTS.md` export block / server-instructions preview) | `MemoryClient` | REST | API Key |
 | Context (create/update/list/delete/get_context_info; list_contexts paged with `cursor` / `limit`, another workspace with `workspace_id`) | `KaguraClient` | MCP | API Key |
+| Stored conversation turns (update_context `store_turns=` / `store_turns_ack=`, the `context.store_turns` block, `include_turns` on the lists; get_store_turns / set_store_turns with the retention period) | `KaguraClient` / `MemoryClient` | MCP + REST | API Key |
 | Account workspaces (list_workspaces — role, current, usable) | `KaguraClient` | MCP | API Key |
 | Workspace (get_usage) | `KaguraClient` | MCP | API Key |
 | Workspace operation history (list_operation_history — owner/admin, Pro/Max) | `WorkspaceClient` | REST API | Web session |
-| Search config (update_search_config, incl. `content_chunks_enabled` / `fusion` / `user_facts_lane`; `llm_selector_enabled` is deprecated, no effect on memory-cloud 0.191.0+) | `KaguraClient` | MCP | API Key |
+| Search config (update_search_config, incl. `content_chunks_enabled` / `fusion` / `user_facts_lane` / `user_fact_mark`) | `KaguraClient` | MCP | API Key |
 | Server info (get_server_info — version, deployment feature flags, `search_defaults`, `terms_version`) | `KaguraClient` | REST | None (public endpoint) |
 | Embedding status (get_embedding_status) | `KaguraClient` | REST | API Key |
 | Memory stats (get_memory_stats) | `KaguraClient` | REST | API Key |

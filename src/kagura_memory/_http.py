@@ -25,6 +25,7 @@ from .exceptions import (
     KaguraRateLimitError,
     KaguraResponseError,
     KaguraServiceUnavailableError,
+    KaguraStoreTurnsNoticeError,
     KaguraVersionConflictError,
     _exc_message,
 )
@@ -527,6 +528,8 @@ _TIER_QUOTA_TYPES = frozenset(
         "members",
         "workspace_limit_reached",
         "memories_per_day",
+        "turn_memories",  # v0.193.0, memory-cloud#3091 (live stored conversation turns)
+        "turns_per_day",  # v0.193.0, memory-cloud#3091 (stored turns per UTC day)
         "memory_analysis",
         "sleep_enabled_contexts",
         "storage_bytes",
@@ -534,7 +537,6 @@ _TIER_QUOTA_TYPES = frozenset(
         "resource_tokens",
         "connectors",
         "content_chunk_contexts",  # v0.113.0, memory-cloud#2103
-        "llm_selector_contexts",  # v0.115.0-v0.190.x, memory-cloud#2144 (#3077: not sent)
         "embedding_spend_daily",
         "embedding_spend_monthly",
         "api_mcp_daily",
@@ -585,6 +587,30 @@ def version_conflict_error(
         code == "RES-002" and fields.get("reason") == "version_conflict"
     ):
         return KaguraVersionConflictError(message)
+    return None
+
+
+# ``details.reason`` of the REST ``409 RES-002`` that asks for the notice's
+# acknowledgement before ``store_turns`` is turned on (memory-cloud v0.193.0+).
+STORE_TURNS_NOTICE_REQUIRED = "store_turns_notice_required"
+
+
+def store_turns_notice_error(
+    code: str, message: str, fields: Mapping[str, Any]
+) -> KaguraStoreTurnsNoticeError | None:
+    """Type the notice refusal of ``PUT .../store-turns`` (memory-cloud v0.193.0+, #3091; SDK #361).
+
+    ``409 RES-002`` with ``details.reason == "store_turns_notice_required"``
+    carries ``notice`` and ``notice_version``; every other ``RES-002`` (the
+    other ``store_turns_*`` refusals, the files dedup, a lock wait) is left
+    to the caller's generic mapping. The caller keeps the server's ``code``
+    and fields on the error (:func:`annotate_server_error`).
+
+    Returns:
+        :class:`KaguraStoreTurnsNoticeError`, or ``None``.
+    """
+    if code == "RES-002" and fields.get("reason") == STORE_TURNS_NOTICE_REQUIRED:
+        return KaguraStoreTurnsNoticeError(message)
     return None
 
 

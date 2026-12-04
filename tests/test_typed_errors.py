@@ -291,9 +291,9 @@ def test_typed_gate_errors_get_the_code_as_well():
     assert err.code == "feature_not_available"
 
 
-@pytest.mark.parametrize("quota_type", ["content_chunk_contexts", "llm_selector_contexts"])
+@pytest.mark.parametrize("quota_type", ["content_chunk_contexts"])
 def test_new_tier_quota_types_are_quotas_without_a_gate(quota_type):
-    """v0.113.0 (#2103) / v0.115.0 (#2144) caps on a server that sends no ``gate``."""
+    """The v0.113.0 (#2103) cap on a server that sends no ``gate``."""
     err = gate_error("QUOTA-001", "cap", {"quota_type": quota_type, "limit": 1, "current": 1})
     assert isinstance(err, KaguraQuotaError)
     assert (err.quota_type, err.code) == (quota_type, "QUOTA-001")

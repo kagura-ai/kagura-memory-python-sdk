@@ -21,10 +21,13 @@ from kagura_memory import (
     FilesClient,
     IndexerStatusResponse,
     KaguraClient,
+    MemoryClient,
     ResourceClient,
     RollbackSummary,
     SearchConfig,
+    ServerFeatures,
     SleepReport,
+    StoreTurnsBlock,
     TagInfo,
     WorkspaceClient,
 )
@@ -122,6 +125,14 @@ _STALE_PHRASES = [
     # #357: memory-cloud v0.191.0 (#3077) no longer runs the recall LLM selector.
     "--content-chunks --no-llm-selector",
     "``llm_selector`` (where the deployment gates it by plan)",
+    # #357 step 2: memory-cloud v0.192.0 (#3077) removed the selector; so did SDK 0.53.0.
+    "`llm_selector_enabled` is deprecated",
+    "--[no-]llm-selector (deprecated)",
+    "``selector`` (v0.115.0",
+    "_LLM_SELECTOR_DEPRECATED",
+    "`selector`/`spans`",
+    # #357, #360, #361: the SDK is checked against memory-cloud v0.193.0.
+    "Checked against memory-cloud up to **v0.191.0**",
 ]
 
 
@@ -183,8 +194,6 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
                 "``folded``",
                 "``full_applied``",
                 "``context_summary_omitted``",
-                "``selector``",
-                "``spans``",
                 "``explore_hints_omitted``",
                 "``?add_tools=explore``",
                 "``?profile=full``",
@@ -361,16 +370,56 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
         (RollbackSummary, ["supersede_links_reversed", "#3020"]),
         (IndexerStatusResponse, ["pending_events", "#3038"]),
         (SleepReport, ["budget_limited_phases", "#3019"]),
-        # #357: the recall LLM selector is gone from memory-cloud v0.191.0 (#3077).
+        # #357: memory-cloud v0.192.0 (#3077) removed the recall LLM selector.
         (
             KaguraClient.update_search_config,
-            ["Deprecated", "DeprecationWarning", "v0.191.0", "#3077", "invalid_argument"],
+            ["llm_selector_enabled", "v0.192.0", "#3077", "invalid_argument"],
         ),
-        (KaguraClient.recall, ["#3077", "v0.191.0"]),
-        (SearchConfig, ["Deprecated", "#357", "v0.191.0"]),
+        (SearchConfig, ["llm_selector_", "#357", "v0.192.0", "unknown keys are ignored"]),
+        (ServerFeatures, ["llm_selector_require_plan", "v0.192.0", "model_extra"]),
         # #358: the user-fact mark state (memory-cloud v0.190.0, #3076).
         (SearchConfig, ["user_fact_mark_state", "``plan``", "v0.190.0", "#3076"]),
         (KaguraClient.update_search_config, ["user_fact_mark_state", "#3076"]),
+        # #360: the per-context user-fact mark setting (memory-cloud v0.193.0, #3095).
+        (
+            KaguraClient.update_search_config,
+            [
+                "user_fact_mark",
+                "context_off",
+                "v0.193.0",
+                "#3095",
+                "required_role",
+                "invalid_argument",
+                "store_turns_on",
+            ],
+        ),
+        (SearchConfig, ["user_fact_mark", "context_off", "v0.193.0", "#3095"]),
+        # #361: stored conversation turns (memory-cloud v0.193.0, #3091).
+        (
+            KaguraClient.update_context,
+            ["store_turns_ack", '"notice"', "notice_version", "unattended", "v0.193.0"],
+        ),
+        (KaguraClient.remember, ["store_turns_off", "store_turns_paused", "turns_per_day"]),
+        (
+            KaguraClient.update_memory,
+            [
+                "store_turns_off",
+                "store_turns_paused",
+                "turns_per_day",
+                "turn_memories",
+                "StoreTurnsBlock",
+            ],
+        ),
+        (KaguraClient.bootstrap, ["include_turns", "StoreTurnsBlock", "#3091"]),
+        (KaguraClient.changes_since, ["include_turns", "v0.193.0"]),
+        (KaguraClient.list_matching, ["include_turns", "validation_error"]),
+        (KaguraClient.list_memories, ["include_turns", "v0.193.0"]),
+        (KaguraClient.rollback_session, ["turn_not_private", "turn_pool_full"]),
+        (
+            MemoryClient.set_store_turns,
+            ["KaguraStoreTurnsNoticeError", "unattended", "reset_turn_retention", "1-365"],
+        ),
+        (StoreTurnsBlock, ["send", "do not send", "v0.193.0"]),
         (KaguraClient.recall, ["user_fact_mark_state"]),
         # #350: list_workspaces and list_contexts(workspace_id) (memory-cloud v0.177.0, #2972).
         (
@@ -665,6 +714,49 @@ def test_compat_0_52_section() -> None:
         "user_fact_mark_state",
         "required_role",
         "Retry-After: 1",
+        "No call was made",
+    ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_53_section() -> None:
+    """#357, #360, #361: the 0.53.0 section names its ceiling (memory-cloud v0.193.0) and floors."""
+    section = _compat_sections()["0.53.0"]
+    assert _ceiling(section) == "0.193.0"
+    floors = _min_line(section)
+    for floor in (
+        "Removed: `update_search_config(llm_selector_enabled=)`",
+        "`kagura context search-config --[no-]llm-selector`",
+        "`ServerFeatures.llm_selector_require_plan`",
+        "0.193.0 `update_search_config(user_fact_mark=)`",
+        "`kagura context search-config --user-fact-mark`",
+        "`SearchConfig.user_fact_mark`",
+        "`context_off`",
+        "`update_context(store_turns=, store_turns_ack=)`",
+        "`MemoryClient.get_store_turns` / `set_store_turns`",
+        "`StoreTurnsBlock`",
+        "`include_turns`",
+        "`UsageInfo.turn_memories`",
+        "`KaguraFeatureNotAvailableError.store_turns_paused`",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    issues = re.findall(r"kagura-memory-python-sdk/issues/(\d+)", section)
+    for issue in ("357", "360", "361"):
+        assert issue in issues, f"the 0.53.0 section does not link SDK #{issue}"
+    for issue in ("3077", "3088", "3091", "3095"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks memory-cloud#{issue}"
+    for term in (
+        "invalid_argument",
+        "SDK 0.52.0 is the last release",
+        "older server that still carries the selector keys parses",
+        "store_turns_notice_required",
+        "KaguraStoreTurnsNoticeError",
+        "turn_not_private",
+        "store_turns_off",
+        "examples/store_turns.py",
         "No call was made",
     ):
         assert term in section, f"the section lacks {term!r}"

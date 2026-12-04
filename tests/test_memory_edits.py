@@ -3,7 +3,7 @@
 ``remember`` (``observed_at``, ``tags_normalize``, ``dedupe``, ``verbose``),
 ``update_memory`` (partial edits, ``expected_version``, the supersede accept),
 ``reference`` (``version``, ``content_offset``), the ``observed_at`` list
-column and the content-chunk / LLM-selector search settings. Every argument
+column and the content-chunk search setting. Every argument
 is keyword-only and sent only when set; the replies below are shaped like
 memory-cloud v0.142.0's ``mcp_server/tools/memory.py`` and
 ``search_config.py``.
@@ -871,7 +871,7 @@ async def test_list_memories_observed_at_outside_the_stored_shape_is_drift(value
 
 
 # ============================================================================
-# update_search_config(content_chunks_enabled=, llm_selector_enabled=) + SearchConfig
+# update_search_config(content_chunks_enabled=) + SearchConfig
 # ============================================================================
 
 _SEARCH_CONFIG_REPLY = {
@@ -916,19 +916,9 @@ async def test_update_search_config_omits_the_toggles_by_default() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", [True, False], ids=["on", "off"])
 async def test_update_search_config_sends_the_toggles(value: bool) -> None:
-    """``False`` turns a setting off, so it goes on the wire like ``True``.
-
-    ``llm_selector_enabled`` is deprecated (#357) but still sent when given.
-    """
-    with pytest.warns(DeprecationWarning, match="llm_selector_enabled"):
-        result, arguments = await _search_config(
-            content_chunks_enabled=value, llm_selector_enabled=value
-        )
-    assert arguments == {
-        "context_id": CTX,
-        "content_chunks_enabled": value,
-        "llm_selector_enabled": value,
-    }
+    """``False`` turns a setting off, so it goes on the wire like ``True``."""
+    result, arguments = await _search_config(content_chunks_enabled=value)
+    assert arguments == {"context_id": CTX, "content_chunks_enabled": value}
     assert result["config"]["content_chunks_effective"] is False
 
 
@@ -955,7 +945,11 @@ async def test_update_search_config_owner_only_refusal() -> None:
 
 
 def test_search_config_reads_every_v0142_field() -> None:
-    """The REST search-config shape: every field reaches the model."""
+    """The REST search-config shape: every field reaches the model.
+
+    The v0.142.0 shape still carries the recall LLM selector keys, which the
+    SDK no longer models (#357): they are ignored like any unknown key.
+    """
     config = SearchConfig.model_validate(
         {
             "context_id": CTX,
@@ -994,12 +988,8 @@ def test_search_config_reads_every_v0142_field() -> None:
     assert config.content_chunks_supported is True
     assert config.content_chunks_backfill_pending == 12
     assert config.embedding_provider == "openai"
-    assert config.llm_selector_enabled is True
-    assert config.llm_selector_effective is True
-    assert config.llm_selector_limit is None
-    assert config.llm_selector_in_use == 2
-    assert config.llm_selector_can_change is False
     assert not hasattr(config, "a_field_from_a_newer_server")
+    assert not any(name.startswith("llm_selector") for name in config.model_dump())
 
 
 def test_search_config_unknown_reason_passes_through() -> None:
@@ -1008,8 +998,11 @@ def test_search_config_unknown_reason_passes_through() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_context_info_reads_the_selector_and_leaves_chunks_unreported() -> None:
-    """At v0.142.0 get_context_info sends the selector pair only; the rest read None."""
+async def test_get_context_info_ignores_the_selector_and_leaves_chunks_unreported() -> None:
+    """At v0.142.0 get_context_info sends the selector pair only; the rest read None.
+
+    The selector pair is ignored since the SDK dropped it (#357).
+    """
     reply = {
         "status": "success",
         "context": {
@@ -1034,7 +1027,6 @@ async def test_get_context_info_reads_the_selector_and_leaves_chunks_unreported(
     finally:
         await client.close()
     config = info.context.search_config
-    assert config.llm_selector_enabled is True
-    assert config.llm_selector_effective is False
+    assert not any(name.startswith("llm_selector") for name in config.model_dump())
     assert config.content_chunks_enabled is None
     assert config.content_chunks_supported is None

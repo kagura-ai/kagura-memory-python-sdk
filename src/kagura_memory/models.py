@@ -50,7 +50,9 @@ class ServerFeatures(BaseModel):
     reported": a server older than a flag omits it. Flags newer than this SDK
     are kept, not dropped — read them from ``model_extra``. The typed flags are
     the ones memory-cloud v0.141.0 sends plus ``user_fact_mark_require_plan``
-    (v0.190.0).
+    (v0.190.0), less ``llm_selector_require_plan``, which memory-cloud v0.192.0
+    removed (#357, memory-cloud #3077): an older server's flag lands in
+    ``model_extra``.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -76,11 +78,6 @@ class ServerFeatures(BaseModel):
     # Content chunk vectors are a plan feature with a per-plan context cap
     # (CONTENT_CHUNKS_REQUIRE_PLAN; #2103, v0.113.0+; off by default).
     content_chunks_require_plan: bool = False
-    # Deprecated (#357): the recall LLM selector was a plan feature with a
-    # per-plan context cap (LLM_SELECTOR_REQUIRE_PLAN; #2144, v0.115.0+; off by
-    # default). From v0.191.0 (#3077) the selector never runs and the flag is
-    # always false; a later server release drops it, which reads False here.
-    llm_selector_require_plan: bool = False
     # The user-fact mark is a plan feature (USER_FACT_MARK_REQUIRE_PLAN; #3076,
     # v0.190.0+; off by default): only workspaces whose plan has
     # ``user_fact_mark`` are judged. Nothing is refused for a plan without it.
@@ -169,9 +166,16 @@ class UsageInfo(BaseModel):
     """Workspace usage and quota information.
 
     ``memories.used`` counts the live rows of this workspace since
-    memory-cloud v0.100.0 (#1946). ``capacity_lock`` is ``None`` unless the
+    memory-cloud v0.100.0 (#1946); from v0.193.0 (#3091) it leaves stored
+    conversation turns out. ``capacity_lock`` is ``None`` unless the
     workspace is over its Free capacity (memory-cloud v0.99.0+), and always
     on older servers.
+
+    ``turn_memories`` (memory-cloud v0.193.0+, #3091) is the workspace's pool
+    of stored conversation turns — live turns against ``turn_memory_limit``,
+    a pool of its own that never counts against ``memories``. The server
+    sends it only where the deployment stores turns or the workspace holds
+    some; ``None`` otherwise and from an older server.
     """
 
     plan: str
@@ -180,24 +184,23 @@ class UsageInfo(BaseModel):
     members: UsageQuota
     mcp_calls_per_day: UsageQuotaLimitOnly
     capacity_lock: CapacityLock | None = None
+    turn_memories: UsageQuota | None = None
 
 
 class SearchConfig(BaseModel):
     """Hybrid search configuration for a context.
 
-    The content-chunk, (deprecated) LLM-selector and fusion fields are
-    ``None`` when the reply did not carry them — a server older than the
-    field, or a surface that does not send it. At memory-cloud v0.142.0
-    :meth:`KaguraClient.get_context_info` sends ``llm_selector_enabled`` /
-    ``llm_selector_effective`` only;
-    :meth:`KaguraClient.update_search_config` returns both ``*_enabled`` /
-    ``*_effective`` pairs in its ``config``; the REST ``GET
-    /api/v1/contexts/{id}/search-config`` route (not wrapped) carries every
-    field. From memory-cloud v0.178.0 (#2980) both MCP replies also carry
-    ``fusion`` and ``fusion_effective``, and from v0.184.0 (#3014) every
-    search-config payload carries ``user_facts_lane``; from v0.190.0 (#3076)
-    they carry ``user_fact_mark_state`` when the server could determine it.
-    Fields newer than this SDK are ignored.
+    The content-chunk and fusion fields are ``None`` when the reply did not
+    carry them — a server older than the field, or a surface that does not
+    send it. :meth:`KaguraClient.update_search_config` returns
+    ``content_chunks_enabled`` / ``content_chunks_effective`` in its
+    ``config``; the REST ``GET /api/v1/contexts/{id}/search-config`` route
+    (not wrapped) carries every field. From memory-cloud v0.178.0 (#2980)
+    both MCP replies also carry ``fusion`` and ``fusion_effective``, and from
+    v0.184.0 (#3014) every search-config payload carries ``user_facts_lane``;
+    from v0.190.0 (#3076) they carry ``user_fact_mark_state`` when the server
+    could determine it, and from v0.193.0 (#3095) ``user_fact_mark``. Fields
+    newer than this SDK are ignored.
 
     Attributes:
         fusion: The stored hybrid fusion choice (memory-cloud v0.178.0+,
@@ -218,19 +221,31 @@ class SearchConfig(BaseModel):
             v0.189.0+, #3068; off by default), memories of any ``type`` that
             the reader (or an account linked to the reader's) wrote and the
             server judged to be about the user. While
-            the deployment runs the mark (``user_fact_mark_state`` ``on`` or
-            ``plan``), changing it takes the context owner or a
-            workspace owner/admin. ``None`` from an older server or a surface
-            that does not send it.
+            the deployment runs the mark (``user_fact_mark_state`` ``on``,
+            ``plan`` or ``context_off``), changing it takes the context owner
+            or a workspace owner/admin. ``None`` from an older server or a
+            surface that does not send it.
+        user_fact_mark: The stored per-context user-fact mark setting
+            (memory-cloud v0.193.0+, #3095): ``auto`` (the default, also for
+            a context that never set it) or ``off`` — no memory text of the
+            context goes to the judge model for the mark, and the lane
+            returns ``fact`` memories only (marks already stored are kept and
+            not read). Set with ``update_search_config(user_fact_mark=)``;
+            ``user_fact_mark_state`` says what applies now. A plain ``str``,
+            so a newer value passes; ``None`` from an older server.
         user_fact_mark_state: Whether the server-side user-fact mark runs
-            for the context's workspace (memory-cloud v0.190.0+, #3076),
-            whatever ``user_facts_lane`` says: ``off`` (the deployment does
-            not run the mark), ``on`` (memories of the context are judged
-            while ``user_facts_lane`` is on, within the deployment's daily
-            cap) or ``plan`` (the deployment runs the mark as a plan feature
-            and the workspace's plan does not include it: the lane returns
-            ``fact`` memories only and no memory text is sent to the judge
-            model). It explains why ``user_facts`` holds only ``fact`` rows.
+            for the context (memory-cloud v0.190.0+, #3076), whatever
+            ``user_facts_lane`` says: ``off`` (the deployment does not run
+            the mark), ``on`` (memories of the context are judged while
+            ``user_facts_lane`` is on, within the deployment's daily cap),
+            ``plan`` (the deployment runs the mark as a plan feature and the
+            workspace's plan does not include it) or, from v0.193.0 (#3095),
+            ``context_off`` (the mark is available for the workspace and this
+            context's ``user_fact_mark`` is ``off``). Under ``plan`` and
+            ``context_off`` the lane returns ``fact`` memories only and no
+            memory text is sent to the judge model; ``off`` and ``plan``
+            come first, so ``context_off`` means nothing else blocks the
+            mark. It explains why ``user_facts`` holds only ``fact`` rows.
             The owner rule for changing ``user_facts_lane`` follows the
             deployment, not the plan: it holds under ``plan`` too.
             Computed by the server and never sent: no argument sets it. A
@@ -257,28 +272,11 @@ class SearchConfig(BaseModel):
             their chunks (v0.112.0+); 0 while the flag is off.
         embedding_provider: Where content goes with chunks on (``openai`` /
             ``self_hosted``).
-        llm_selector_enabled: Deprecated (#357). The stored recall
-            LLM-selector opt-in (v0.115.0+, #2144): before v0.191.0 an MCP
-            :meth:`KaguraClient.recall` could send the context's summaries
-            and attached content to the deployment's judge model. From
-            v0.191.0 (#3077) it is still stored and reported but has no
-            effect, and a later server release drops it (``None`` then).
-        llm_selector_effective: Deprecated. Whether recall acts on the flag
-            (the plan, where the deployment gated it); always ``False`` from
-            v0.191.0.
-        llm_selector_limit: Deprecated. The plan's
-            ``max_llm_selector_contexts``; ``None`` when not gated by plan,
-            and always ``None`` from v0.191.0 (REST).
-        llm_selector_in_use: Deprecated. Contexts of the workspace with the
-            selector on; always 0 from v0.191.0 (REST).
-        llm_selector_disabled_reason: Deprecated. ``plan``, ``cap`` or
-            ``permission``; from v0.191.0 only ``permission`` or ``None``.
-        llm_selector_can_change: Deprecated. Whether the caller may change
-            it.
 
-    The six ``llm_selector_*`` fields stay readable for servers that still
-    send them and read ``None`` from one that does not; this SDK removes them
-    in a later release (#357).
+    The six ``llm_selector_*`` fields of the recall LLM selector are gone
+    (#357, memory-cloud #3077: v0.191.0 reported them with no effect,
+    v0.192.0 removed them). A reply from an older server that still carries
+    them parses: unknown keys are ignored.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -298,20 +296,115 @@ class SearchConfig(BaseModel):
     content_chunks_supported: bool | None = None
     content_chunks_backfill_pending: int | None = None
     embedding_provider: str | None = None
-    llm_selector_enabled: bool | None = None
-    llm_selector_effective: bool | None = None
-    llm_selector_limit: int | None = None
-    llm_selector_in_use: int | None = None
-    llm_selector_disabled_reason: str | None = None
-    llm_selector_can_change: bool | None = None
     fusion: str | None = None
     fusion_effective: str | None = None
     user_facts_lane: bool | None = None
+    user_fact_mark: str | None = None
     user_fact_mark_state: str | None = None
 
 
+class StoreTurnsBlock(BaseModel):
+    """The ``context.store_turns`` block (memory-cloud v0.193.0+, #3091).
+
+    :meth:`KaguraClient.get_context_info` and :meth:`KaguraClient.bootstrap`
+    (and the agent bootstrap, which shares the context block) carry it only
+    while the context's ``store_turns`` setting is on. It is the sending
+    contract for a client that stores conversation turns: send a turn only
+    when ``send`` is ``True``, as one memory of type ``type`` per finished
+    turn. A missing block — the setting is off, an older server, the
+    ``?profile=google`` / ``microsoft`` views — or one this SDK cannot read
+    reads as ``None``, which means: do not send.
+
+    Attributes:
+        enabled: The stored setting (always ``True`` while the block is
+            present).
+        send: ``True`` when the setting is in effect: send turns now.
+        reason: Why ``send`` is ``False``: ``deployment`` (the deployment
+            does not store turns or does not run the user-fact mark) or
+            ``plan`` (the plan no longer includes the mark); absent, read
+            ``None``, while ``send`` is ``True``. A plain ``str``.
+        type: The memory type a turn is sent as (``conversation``).
+        retention_days: The effective retention period in days: stored
+            turns the user-fact mark did not keep are removed after it.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+    send: bool
+    reason: str | None = None
+    type: str
+    retention_days: int | None = None
+
+
+class StoreTurns(BaseModel):
+    """A context's ``store_turns`` setting (memory-cloud v0.193.0+, #3091).
+
+    The answer of :meth:`MemoryClient.get_store_turns` and
+    :meth:`MemoryClient.set_store_turns` (``GET`` / ``PUT
+    /api/v1/contexts/{id}/store-turns``). Keys a newer server adds are
+    ignored; every field but ``enabled`` and ``send`` reads a default when
+    absent.
+
+    Attributes:
+        enabled: The stored setting.
+        send: Enabled and in effect: a client sends turns now.
+        reason: Why ``send`` is ``False``: ``off`` (the setting is off),
+            ``deployment`` or ``plan`` (on but paused); ``None`` while
+            ``send`` is ``True``. A plain ``str``.
+        type: The memory type a turn is sent as (``conversation``).
+        retention_days: The effective retention period in days.
+        turn_retention_days: The context's own retention period, ``None``
+            when the deployment default applies.
+        retention_default_days: The deployment's default retention period.
+        tombstone_grace_days: Days a removed turn stays restorable before it
+            is erased.
+        changed_at: When the setting last changed.
+        changed_by: Who changed it last (a user id).
+        turn_count: Live stored turns in the context.
+        can_change: Whether this caller could turn it on now (read without
+            locks; the ``PUT`` decides again).
+        disabled_reason: Why ``can_change`` is ``False``: ``permission``,
+            ``deployment``, ``not_private``, ``share_key``, ``plan`` or
+            ``mark_off`` (the context's ``user_fact_mark`` is ``off``). A
+            plain ``str``.
+        notice: The notice to show a person before turning it on, one
+            paragraph per line. It is for a person to read and agree to:
+            never acknowledge it from unattended code.
+        notice_version: The version to send back as ``ack`` once the person
+            agreed.
+        also_changed: Other settings a ``PUT`` changed —
+            ``["user_facts_lane"]`` when turning ``store_turns`` on turned the
+            context's user facts lane on.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+    send: bool
+    reason: str | None = None
+    type: str = "conversation"
+    retention_days: int | None = None
+    turn_retention_days: int | None = None
+    retention_default_days: int | None = None
+    tombstone_grace_days: int | None = None
+    changed_at: datetime | None = None
+    changed_by: str | None = None
+    turn_count: int = 0
+    can_change: bool = False
+    disabled_reason: str | None = None
+    notice: str | None = None
+    notice_version: str | None = None
+    also_changed: list[str] = Field(default_factory=list)
+
+
 class ContextDetail(BaseModel):
-    """Context metadata returned by get_context_info."""
+    """Context metadata returned by get_context_info.
+
+    ``store_turns`` is the :class:`StoreTurnsBlock` (memory-cloud v0.193.0+,
+    #3091), present only while the context stores conversation turns;
+    ``None`` means do not send turns.
+    """
 
     id: str
     name: str
@@ -323,6 +416,12 @@ class ContextDetail(BaseModel):
     embedding_model: str | None = None
     embedding_dimensions: int | None = None
     search_config: SearchConfig = Field(default_factory=SearchConfig)
+    store_turns: StoreTurnsBlock | None = None
+
+    @field_validator("store_turns", mode="before")
+    @classmethod
+    def _unreadable_store_turns_is_none(cls, value: Any) -> StoreTurnsBlock | None:
+        return _validate_or_none(StoreTurnsBlock, value)
 
 
 class WorkspaceInfo(BaseModel):
@@ -345,11 +444,16 @@ class ContextStats(BaseModel):
     reply adds ``by_type_truncated: true`` and ``by_type_total_types`` (the
     number of distinct types stored); both keys are absent when nothing was
     folded. ``details`` stays a plain mapping.
+
+    ``turn_memories`` (memory-cloud v0.193.0+, #3091) counts the context's
+    live stored conversation turns, which ``total_memories`` includes; the
+    server sends it only when there are some (``None`` otherwise).
     """
 
     total_memories: int
     working_memories: int = 0
     persistent_memories: int = 0
+    turn_memories: int | None = None
     details: dict[str, Any] | None = None
 
 
@@ -2585,7 +2689,11 @@ class RememberBatchItemResult(BaseModel):
     ``missing_fields``, ``validation_error``, ``quota_exceeded``,
     ``payload_too_large`` with ``limit`` / ``actual``, ``forbidden``,
     ``dedupe_unavailable``). All plain ``str``; keys a newer server adds
-    stay in ``model_extra``.
+    stay in ``model_extra``. From memory-cloud v0.193.0 (#3091) the error row
+    of a refused stored conversation turn carries ``quota_type``
+    (``turn_memories`` / ``turns_per_day``, with ``quota_exceeded``),
+    ``store_turns_paused`` and ``gate`` (``feature_not_available``) or
+    ``reason`` (``conflict``) there.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -2852,7 +2960,9 @@ class SessionRollbackItem(BaseModel):
     ``forgotten``); ``action`` is ``forget``, ``restore``, ``unforget`` or
     ``skip`` with a ``cause`` (``modified_since``, ``merged_by_sleep``,
     ``deleted_by_other``, ``resource_row``, ``not_permitted`` (v0.134.0+,
-    #2432), ``prior_erased``, ``already_forgotten``, ...). ``fields`` are the
+    #2432), ``prior_erased``, ``already_forgotten``, and from v0.193.0
+    (#3091) ``turn_not_private`` / ``turn_pool_full`` for a stored
+    conversation turn left deleted, ...). ``fields`` are the
     fields a ``restore`` puts back. Plain ``str`` throughout.
     """
 
@@ -2955,6 +3065,15 @@ later as ``supersede_candidate``. ``"check"`` writes nothing when a live
 memory of the context is a near-duplicate and replies ``status:
 "duplicate_candidate"`` instead. ``"off"`` writes and never suggests for this
 memory, permanently (#2024)."""
+
+UserFactMark = Literal["auto", "off"]
+"""Valid ``update_search_config`` ``user_fact_mark`` values (memory-cloud v0.193.0+, #3095).
+
+``"auto"`` (the default) runs the user-fact mark while the context's
+``user_facts_lane`` is on, where the deployment and the plan run it; ``"off"``
+keeps every memory of the context away from the judge model of the mark, and
+the lane returns ``fact`` memories only. Request side; the stored value
+(:attr:`SearchConfig.user_fact_mark`) is a plain ``str``."""
 
 _MAX_CHARS_MIN = 10_000
 _MAX_CHARS_MAX = 100_000

@@ -39,6 +39,7 @@ from ._http import (
     response_shape_error,
     sanitize_server_detail,
     service_unavailable_error,
+    store_turns_notice_error,
     validate_https_url,
     version_conflict_error,
 )
@@ -88,6 +89,10 @@ class KaguraRestClient:
     - a refused ``expected_version`` (memory ``PATCH``'s ``409 RES-002``
       with ``details.reason == "version_conflict"``, v0.113.0+, #2043) →
       :class:`KaguraVersionConflictError` (#302), after the gate rule
+    - the ``store_turns`` notice refusal (``409 RES-002`` with
+      ``details.reason == "store_turns_notice_required"``, memory-cloud
+      v0.193.0+) → :class:`KaguraStoreTurnsNoticeError` with ``notice`` and
+      ``notice_version`` (#361)
     - a file the malware scan holds (``409 SCAN-001``, memory-cloud
       v0.160.0+) → :class:`KaguraFileScanPendingError` with ``retry_after``
       from ``Retry-After``, and one it blocked (``409 SCAN-002``) →
@@ -329,6 +334,7 @@ class KaguraRestClient:
             self._gate_error(e, body)
             or self._version_conflict_error(e, body)
             or self._file_scan_error(e, body)
+            or self._store_turns_notice_error(e, body)
         )
         if typed is not None:
             return typed
@@ -401,6 +407,23 @@ class KaguraRestClient:
         if code == "SCAN-002":
             return KaguraFileBlockedError(text)
         return None
+
+    def _store_turns_notice_error(
+        self, e: httpx.HTTPStatusError, body: ErrorBody
+    ) -> KaguraError | None:
+        """Type the ``store_turns`` notice refusal (memory-cloud v0.193.0+, #3091; SDK #361).
+
+        ``PUT /api/v1/contexts/{id}/store-turns`` turning the setting on
+        without the notice's version as ``ack`` answers ``409 RES-002`` with
+        ``details.reason == "store_turns_notice_required"``, ``notice`` and
+        ``notice_version`` → :class:`KaguraStoreTurnsNoticeError`. Every
+        other ``409 RES-002`` stays the generic error.
+        """
+        envelope = self._safe_envelope(e, body)
+        if envelope is None or e.response.status_code != 409:
+            return None
+        code, message, details = envelope
+        return store_turns_notice_error(code, f"HTTP 409: {message}", details)
 
     @staticmethod
     def _safe_envelope(
