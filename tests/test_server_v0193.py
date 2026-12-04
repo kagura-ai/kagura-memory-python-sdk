@@ -6,6 +6,12 @@
 search-config answers, ``/system/info`` and the plan answers no longer carry
 the selector keys. The SDK no longer takes, sends or models it; a reply from
 an older server that still carries the keys keeps parsing.
+
+**#360.** memory-cloud v0.193.0 (memory-cloud#3095) adds the per-context
+``user_fact_mark`` (``auto`` / ``off``) to the search config and the fourth
+``user_fact_mark_state`` value ``context_off``. The SDK sends it only when set
+(``update_search_config(user_fact_mark=)``, CLI ``--user-fact-mark``) and
+reads it as ``SearchConfig.user_fact_mark`` (``None`` from an older server).
 """
 
 from __future__ import annotations
@@ -198,3 +204,167 @@ def test_cli_search_config_has_no_selector_option() -> None:
     result = CliRunner().invoke(main, ["context", "search-config", CTX, "--llm-selector"])
     assert result.exit_code == 2
     assert "No such option" in result.output
+
+
+# ===========================================================================
+# #360: user_fact_mark and the context_off state (memory-cloud v0.193.0, #3095)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_update_search_config_omits_user_fact_mark_by_default() -> None:
+    _, arguments = await _run(_V0193_REPLY, lambda c: c.update_search_config(CTX, use_rerank=True))
+    assert arguments == {"context_id": CTX, "use_rerank": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["auto", "off"])
+async def test_update_search_config_sends_user_fact_mark(value: str) -> None:
+    reply = {**_V0193_REPLY, "config": {**_V0193_CONFIG, "user_fact_mark": value}}
+    result, arguments = await _run(
+        reply, lambda c: c.update_search_config(CTX, user_fact_mark=value)
+    )
+    assert arguments == {"context_id": CTX, "user_fact_mark": value}
+    assert SearchConfig.model_validate(result["config"]).user_fact_mark == value
+
+
+@pytest.mark.asyncio
+async def test_lane_on_with_the_mark_off_is_one_call() -> None:
+    """Turning the lane on with the mark off in one call judges nothing in between."""
+    reply = {
+        **_V0193_REPLY,
+        "config": {
+            **_V0193_CONFIG,
+            "user_facts_lane": True,
+            "user_fact_mark": "off",
+            "user_fact_mark_state": "context_off",
+        },
+    }
+    result, arguments = await _run(
+        reply, lambda c: c.update_search_config(CTX, user_facts_lane=True, user_fact_mark="off")
+    )
+    assert arguments == {"context_id": CTX, "user_facts_lane": True, "user_fact_mark": "off"}
+    config = SearchConfig.model_validate(result["config"])
+    assert (config.user_facts_lane, config.user_fact_mark, config.user_fact_mark_state) == (
+        True,
+        "off",
+        "context_off",
+    )
+
+
+@pytest.mark.parametrize("state", ["off", "on", "plan", "context_off", "a-newer-state"])
+def test_search_config_reads_every_user_fact_mark_state(state: str) -> None:
+    config = SearchConfig.model_validate({**_V0193_CONFIG, "user_fact_mark_state": state})
+    assert config.user_fact_mark_state == state
+
+
+def test_search_config_without_user_fact_mark_reads_none() -> None:
+    """A server before v0.193.0 sends no ``user_fact_mark``."""
+    older = {k: v for k, v in _V0193_CONFIG.items() if k != "user_fact_mark"}
+    assert SearchConfig.model_validate(older).user_fact_mark is None
+
+
+@pytest.mark.asyncio
+async def test_get_context_info_reads_user_fact_mark() -> None:
+    reply = {
+        "status": "success",
+        "context": {
+            "id": CTX,
+            "name": "dev",
+            "search_config": {
+                **_V0193_CONFIG,
+                "user_facts_lane": True,
+                "user_fact_mark": "off",
+                "user_fact_mark_state": "context_off",
+            },
+        },
+    }
+    info, arguments = await _run(reply, lambda c: c.get_context_info(CTX))
+    assert arguments == {"context_id": CTX, "include_details": True}
+    assert info.context.search_config.user_fact_mark == "off"
+    assert info.context.search_config.user_fact_mark_state == "context_off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("envelope", "code"),
+    [
+        (
+            {
+                "error": "permission_denied",
+                "message": "Only the context owner or a workspace owner/admin can change it.",
+                "required_role": "owner",
+                "help": "Ask the context owner or a workspace owner/admin to change it.",
+            },
+            "permission_denied",
+        ),
+        (
+            {
+                "error": "invalid_argument",
+                "message": "update_search_config does not take user_fact_mark.",
+                "unknown_arguments": ["user_fact_mark"],
+            },
+            "invalid_argument",
+        ),
+        (
+            {
+                "error": "conflict",
+                "message": "Turn store_turns off first.",
+                "reason": "store_turns_on",
+            },
+            "conflict",
+        ),
+    ],
+    ids=["editor", "older-server", "stores-turns"],
+)
+async def test_update_search_config_user_fact_mark_refusals(
+    envelope: dict[str, Any], code: str
+) -> None:
+    sent: list[dict[str, Any]] = []
+    client = _wire_client({"status": "error", **envelope}, sent)
+    try:
+        with pytest.raises(KaguraError) as excinfo:
+            await client.update_search_config(CTX, user_fact_mark="off")
+    finally:
+        await client.close()
+    assert excinfo.value.code == code
+    if code == "permission_denied":
+        assert excinfo.value.details["required_role"] == "owner"
+    if code == "conflict":
+        assert excinfo.value.details["reason"] == "store_turns_on"
+
+
+def _cli_client(monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any]) -> list[dict[str, Any]]:
+    sent: list[dict[str, Any]] = []
+    client = _wire_client(reply, sent)
+    monkeypatch.setattr("kagura_memory.cli.KaguraClient", lambda **_kwargs: client)
+    monkeypatch.setattr(
+        "kagura_memory.cli.load_config",
+        lambda: {"api_key": "key", "mcp_url": "https://test.com/mcp"},
+    )
+    return sent
+
+
+@pytest.mark.parametrize("value", ["auto", "off"])
+def test_cli_search_config_user_fact_mark(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    reply = {**_V0193_REPLY, "config": {**_V0193_CONFIG, "user_fact_mark": value}}
+    sent = _cli_client(monkeypatch, reply)
+    result = CliRunner().invoke(main, ["context", "search-config", CTX, "--user-fact-mark", value])
+    assert result.exit_code == 0, result.output
+    assert sent[0]["params"]["arguments"] == {"context_id": CTX, "user_fact_mark": value}
+    assert json.loads(result.stdout)["config"]["user_fact_mark"] == value
+
+
+def test_cli_search_config_without_user_fact_mark_sends_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _cli_client(monkeypatch, _V0193_REPLY)
+    result = CliRunner().invoke(main, ["context", "search-config", CTX, "--user-facts-lane"])
+    assert result.exit_code == 0, result.output
+    assert sent[0]["params"]["arguments"] == {"context_id": CTX, "user_facts_lane": True}
+
+
+def test_cli_search_config_refuses_an_unknown_user_fact_mark() -> None:
+    result = CliRunner().invoke(main, ["context", "search-config", CTX, "--user-fact-mark", "on"])
+    assert result.exit_code == 2
+    assert "--user-fact-mark" in result.output

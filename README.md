@@ -272,6 +272,18 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     # mark is a plan feature there and this plan lacks it: fact memories only, and
     # no memory text goes to the judge model). It is computed, never sent.
     await client.update_search_config(context_id="dev", user_facts_lane=True)
+
+    # Keep one context away from the judge model of the user-fact mark without
+    # turning its lane off (memory-cloud v0.193.0+): user_fact_mark="off" (default
+    # "auto"). The lane then returns "fact" memories only; marks already stored are
+    # kept and not read. One call can turn the lane on with the mark off, so nothing
+    # is judged in between. Only the context owner or a workspace owner/admin may
+    # change it (an editor gets permission_denied); config["user_fact_mark"] is the
+    # stored value and user_fact_mark_state reads "context_off" while it is off
+    # where the mark is otherwise available. Sent only when set; servers from 0.82.0
+    # before 0.193.0 refuse it (invalid_argument).
+    await client.update_search_config(context_id="journal", user_facts_lane=True,
+                                      user_fact_mark="off")
     answer = await client.recall(context_id="dev", query="how do I carry these bags upstairs")
     for fact in answer.get("user_facts", []):
         print("about the user:", fact["summary"])
@@ -813,7 +825,7 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
-| [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
+| [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | `update_search_config(user_fact_mark=)`, `SearchConfig.user_fact_mark`, `kagura context search-config --user-fact-mark` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
 | [0.52.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0520) | 0.191.0 | `llm_selector_enabled` and `--[no-]llm-selector` deprecated (no effect from 0.191.0; sent only when given); `SearchConfig.user_fact_mark_state` and `ServerFeatures.user_fact_mark_require_plan` (0.190.0); user facts may be of any type while the user-fact mark runs (0.189.0); `RollbackSummary`, `IndexerStatusResponse` and `SleepReport` keep their newer fields |
 | [0.51.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0510) | 0.184.0 | The user facts lane: `update_search_config(user_facts_lane=)`, `SearchConfig.user_facts_lane` and `kagura context search-config --user-facts-lane`; `recall` passes the reply's `user_facts` rows through and `kagura recall` lists them on stderr (0.184.0) |
 | [0.50.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0500) | 0.182.0 | `recall(order="date")` and `kagura recall --order`: the same results oldest first, each row with `date` and `date_source` (0.182.0) |
@@ -984,6 +996,7 @@ kagura context list --name-contains auth --summary   # server v0.73.0+; --detail
 kagura context list --limit 50 --cursor 50          # server v0.82.0+; a cut page names next_cursor on stderr
 kagura context search-config <context-id> --fusion rrf   # auto | rrf | weighted (server v0.178.0+)
 kagura context search-config <context-id> --user-facts-lane   # recall adds user_facts; --no-user-facts-lane (v0.184.0+)
+kagura context search-config <context-id> --user-fact-mark off   # keep it away from the user-fact mark; auto (v0.193.0+)
 kagura workspace list [--json]                      # your workspaces, role, current, usable (no owner key; v0.177.0+)
 kagura context list --workspace-id <workspace-id>   # another workspace of yours (server v0.177.0+)
 
@@ -1471,7 +1484,7 @@ scope the server lists, `memory:admin` and `memory:delete` included.
 | Account workspaces (list_workspaces — role, current, usable) | `KaguraClient` | MCP | API Key |
 | Workspace (get_usage) | `KaguraClient` | MCP | API Key |
 | Workspace operation history (list_operation_history — owner/admin, Pro/Max) | `WorkspaceClient` | REST API | Web session |
-| Search config (update_search_config, incl. `content_chunks_enabled` / `fusion` / `user_facts_lane`) | `KaguraClient` | MCP | API Key |
+| Search config (update_search_config, incl. `content_chunks_enabled` / `fusion` / `user_facts_lane` / `user_fact_mark`) | `KaguraClient` | MCP | API Key |
 | Server info (get_server_info — version, deployment feature flags, `search_defaults`, `terms_version`) | `KaguraClient` | REST | None (public endpoint) |
 | Embedding status (get_embedding_status) | `KaguraClient` | REST | API Key |
 | Memory stats (get_memory_stats) | `KaguraClient` | REST | API Key |

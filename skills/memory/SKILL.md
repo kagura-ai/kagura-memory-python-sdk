@@ -141,6 +141,9 @@ Search options:
   where the deployment runs the server-side user-fact mark (0.189.0+), memories
   of any type judged to be about the user, so do not rely on `type`; weigh
   them when answering. Absent when the lane did not run; stderr lists them too.
+  A context whose owner set `--user-fact-mark off` (memory-cloud 0.193.0+)
+  returns `fact` memories only there, and none of its memory text goes to the
+  judge model.
 - `reference` → the memory under `memory` (`summary`, `content`, `details`, …).
   On memory-cloud 0.78.0+ a large memory comes back bounded (about 20,000
   characters by default): check `content_truncated` / `content_omitted` /

@@ -70,6 +70,7 @@ from .models import (
     RecallOrder,
     RecallVerbosity,
     ResourceEventRequest,
+    UserFactMark,
 )
 from .resource_client import ResourceClient
 from .setup_claude import run_setup_claude
@@ -1957,6 +1958,13 @@ def context_update(context_id, display_name, description, summary, usage_guide, 
     "deployment runs the mark, context owner or workspace owner/admin only, whatever the "
     "plan, v0.189.0+)",
 )
+@click.option(
+    "--user-fact-mark",
+    type=click.Choice(get_args(UserFactMark)),
+    help="off: no memory of this context is sent to the judge model for the user-fact mark, "
+    "and the user facts lane returns fact memories only; auto (default): the mark runs "
+    "while the lane is on. Context owner or workspace owner/admin only (server v0.193.0+)",
+)
 def context_search_config(
     context_id: str,
     semantic: float | None,
@@ -1968,6 +1976,7 @@ def context_search_config(
     content_chunks: bool | None,
     fusion: str | None,
     user_facts_lane: bool | None,
+    user_fact_mark: UserFactMark | None,
 ) -> None:
     """
     Update search configuration for a context.
@@ -1978,6 +1987,9 @@ def context_search_config(
     feature and a free slot. --user-facts-lane needs context editor
     access, or the context owner or a workspace owner/admin while the
     deployment runs the server-side user-fact mark (memory-cloud 0.189.0+).
+    --user-fact-mark needs the context owner or a workspace owner/admin
+    (memory-cloud 0.193.0+); the printed config's user_fact_mark is the
+    value the server stored.
 
     \b
     Examples:
@@ -1987,6 +1999,7 @@ def context_search_config(
       kagura context search-config CTX_UUID --content-chunks
       kagura context search-config CTX_UUID --fusion rrf
       kagura context search-config CTX_UUID --user-facts-lane
+      kagura context search-config CTX_UUID --user-facts-lane --user-fact-mark off
     """
     options = (
         semantic,
@@ -1998,6 +2011,7 @@ def context_search_config(
         content_chunks,
         fusion,
         user_facts_lane,
+        user_fact_mark,
     )
     if all(v is None for v in options):
         raise click.ClickException("At least one option is required")
@@ -2019,6 +2033,7 @@ def context_search_config(
             content_chunks_enabled=content_chunks,
             fusion=fusion,
             user_facts_lane=user_facts_lane,
+            user_fact_mark=user_fact_mark,
         )
 
     _run_client_command(op, context_id=None, needs_context=False)

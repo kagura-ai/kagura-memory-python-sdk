@@ -377,6 +377,20 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
         # #358: the user-fact mark state (memory-cloud v0.190.0, #3076).
         (SearchConfig, ["user_fact_mark_state", "``plan``", "v0.190.0", "#3076"]),
         (KaguraClient.update_search_config, ["user_fact_mark_state", "#3076"]),
+        # #360: the per-context user-fact mark setting (memory-cloud v0.193.0, #3095).
+        (
+            KaguraClient.update_search_config,
+            [
+                "user_fact_mark",
+                "context_off",
+                "v0.193.0",
+                "#3095",
+                "required_role",
+                "invalid_argument",
+                "store_turns_on",
+            ],
+        ),
+        (SearchConfig, ["user_fact_mark", "context_off", "v0.193.0", "#3095"]),
         (KaguraClient.recall, ["user_fact_mark_state"]),
         # #350: list_workspaces and list_contexts(workspace_id) (memory-cloud v0.177.0, #2972).
         (
@@ -688,12 +702,16 @@ def test_compat_0_53_section() -> None:
         "Removed: `update_search_config(llm_selector_enabled=)`",
         "`kagura context search-config --[no-]llm-selector`",
         "`ServerFeatures.llm_selector_require_plan`",
+        "0.193.0 `update_search_config(user_fact_mark=)`",
+        "`kagura context search-config --user-fact-mark`",
+        "`SearchConfig.user_fact_mark`",
+        "`context_off`",
     ):
         assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
     issues = re.findall(r"kagura-memory-python-sdk/issues/(\d+)", section)
-    for issue in ("357",):
+    for issue in ("357", "360"):
         assert issue in issues, f"the 0.53.0 section does not link SDK #{issue}"
-    for issue in ("3077", "3088"):
+    for issue in ("3077", "3088", "3095"):
         assert f"memory-cloud/issues/{issue})" in section, f"the section lacks memory-cloud#{issue}"
     for term in (
         "invalid_argument",

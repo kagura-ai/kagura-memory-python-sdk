@@ -94,6 +94,7 @@ from .models import (
     ToolListResponse,
     ToolTrigger,
     UsageInfo,
+    UserFactMark,
     _agent_update_payload,
     _binding_scope_payload,
     _bootstrap_payload,
@@ -4432,6 +4433,7 @@ class KaguraClient:
         content_chunks_enabled: bool | None = None,
         fusion: str | None = None,
         user_facts_lane: bool | None = None,
+        user_fact_mark: UserFactMark | None = None,
     ) -> dict[str, Any]:
         """Update hybrid search configuration for a context.
 
@@ -4441,7 +4443,8 @@ class KaguraClient:
         owner/admin (an editor gets ``permission_denied`` with
         ``details["required_role"] == "owner"``), and so does
         ``user_facts_lane`` while the deployment runs the server-side
-        user-fact mark (memory-cloud v0.189.0+, #3068).
+        user-fact mark (memory-cloud v0.189.0+, #3068), and ``user_fact_mark``
+        in every deployment state (v0.193.0+, #3095).
 
         The recall LLM selector's ``llm_selector_enabled`` (memory-cloud
         v0.115.0, #2144) is gone (#357, memory-cloud #3077): memory-cloud
@@ -4511,8 +4514,9 @@ class KaguraClient:
                 returns memories of any ``type`` the server judged to be
                 about the user. Role: with the mark off, the same as the
                 weights (context editor or above); while the deployment
-                runs the mark (``user_fact_mark_state`` ``on`` or ``plan``),
-                changing it (on or off) takes the context owner or a
+                runs the mark (``user_fact_mark_state`` ``on``, ``plan`` or
+                ``context_off``), changing it (on or off) takes the context
+                owner or a
                 workspace owner/admin — an editor gets ``permission_denied``
                 with ``details["required_role"] == "owner"`` (REST ``403
                 AUTH-101``), and sending the stored value is a no-op.
@@ -4520,7 +4524,40 @@ class KaguraClient:
                 (``False`` turns it off), so a call that does not set it is
                 the request older servers accept; a server from v0.82.0 that
                 predates it refuses it with ``invalid_argument``, changing
-                nothing.
+                nothing. While the context stores conversation turns
+                (``store_turns``, v0.193.0+, #3091) turning the lane off is
+                refused (``conflict``, ``details["reason"] ==
+                "store_turns_on"``).
+            user_fact_mark: The context's user-fact mark setting
+                (memory-cloud v0.193.0+, #3095): ``"auto"`` (the default, and
+                the behaviour before v0.193.0) — the mark runs while
+                ``user_facts_lane`` is on, where the deployment runs it and,
+                where it is a plan feature, the plan includes it; ``"off"`` —
+                no memory of this context is sent to the judge model for the
+                mark (not after a write, not on a retry, not by the operator's
+                backfill), and the lane returns ``fact`` memories only. Marks
+                already stored are kept and not read, so setting ``"auto"``
+                again needs no second judgement for them. A judgement already
+                running when the setting changes finishes and stores its
+                answer. Changing it takes the context owner or a workspace
+                owner/admin whatever the deployment's mark switch says — an
+                editor gets ``permission_denied`` with
+                ``details["required_role"] == "owner"`` (REST ``403
+                AUTH-101``) — and sending the stored value is a no-op an
+                editor may send. It is accepted and kept while the lane is
+                off or the mark is not available, and one call can turn the
+                lane on with the mark off
+                (``user_facts_lane=True, user_fact_mark="off"``), so nothing
+                is judged in between. ``"off"`` is refused while the context
+                stores conversation turns (``conflict``, ``details["reason"]
+                == "store_turns_on"``). Keyword-only, sent only when not
+                ``None``, as given: the server refuses a value it does not
+                know with ``invalid_search_config``. Requires memory-cloud
+                v0.193.0+: v0.82.0-v0.192.x refuse it with
+                ``invalid_argument`` (``details["unknown_arguments"]``),
+                changing nothing; an older server ignores it. The reply's
+                ``config["user_fact_mark"]`` is the stored value: check it
+                when the call must have stored ``"off"``.
 
         Returns:
             Current search config after update, under ``config``. Besides the
@@ -4534,16 +4571,19 @@ class KaguraClient:
             effective one, before writing it back: echoing an effective
             ``False`` would turn the setting off, and an effective fusion
             would replace ``auto``. From v0.184.0 it also carries the stored
-            ``user_facts_lane``, and from v0.190.0 (#3076)
-            ``user_fact_mark_state``: ``off``, ``on`` or ``plan`` — whether
-            the server-side user-fact mark runs for the context's workspace
-            (``plan``: the deployment makes it a plan feature the workspace's
-            plan lacks, so the lane returns ``fact`` memories only and no
-            memory text goes to the judge model; the owner rule for
-            ``user_facts_lane`` still holds). It is computed, never
+            ``user_facts_lane``, from v0.193.0 (#3095) the stored
+            ``user_fact_mark``, and from v0.190.0 (#3076)
+            ``user_fact_mark_state``: ``off``, ``on``, ``plan`` or (v0.193.0+)
+            ``context_off`` — whether the server-side user-fact mark runs for
+            the context (``plan``: the deployment makes it a plan feature the
+            workspace's plan lacks; ``context_off``: the mark is available
+            and this context's ``user_fact_mark`` is ``off``; under both the
+            lane returns ``fact`` memories only and no memory text goes to
+            the judge model; ``off`` and ``plan`` come first, and the owner
+            rule for ``user_facts_lane`` still holds). It is computed, never
             sent, does not depend on ``user_facts_lane``, and is left out
             when the server could not determine it;
-            :class:`~kagura_memory.models.SearchConfig` reads it.
+            :class:`~kagura_memory.models.SearchConfig` reads both.
 
         Raises:
             KaguraFeatureNotAvailableError: The plan lacks ``content_chunks``
@@ -4556,8 +4596,11 @@ class KaguraClient:
                 weights do not sum to 1.0, a provider / model mismatch, or
                 content chunks on LanceDB; the REST twin answers ``422
                 VAL-001``; also an unknown ``fusion``), ``"invalid_argument"``
-                (``fusion`` sent to a server from v0.82.0 before v0.178.0, or
-                ``user_facts_lane`` before v0.184.0), or
+                (``fusion`` sent to a server from v0.82.0 before v0.178.0,
+                ``user_facts_lane`` before v0.184.0, or ``user_fact_mark``
+                before v0.193.0), ``"conflict"`` (``details["reason"] ==
+                "store_turns_on"``: the lane off or the mark ``off`` while the
+                context stores turns, v0.193.0+), or
                 ``"context_not_found"``.
         """
         arguments: dict[str, Any] = {"context_id": context_id}
@@ -4579,6 +4622,8 @@ class KaguraClient:
             arguments["fusion"] = fusion
         if user_facts_lane is not None:
             arguments["user_facts_lane"] = user_facts_lane
+        if user_fact_mark is not None:
+            arguments["user_fact_mark"] = user_fact_mark
         return await self._call_tool_checked("update_search_config", arguments)
 
     async def get_server_info(self) -> ServerInfo:

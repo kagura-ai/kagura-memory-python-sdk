@@ -191,7 +191,8 @@ class SearchConfig(BaseModel):
     both MCP replies also carry ``fusion`` and ``fusion_effective``, and from
     v0.184.0 (#3014) every search-config payload carries ``user_facts_lane``;
     from v0.190.0 (#3076) they carry ``user_fact_mark_state`` when the server
-    could determine it. Fields newer than this SDK are ignored.
+    could determine it, and from v0.193.0 (#3095) ``user_fact_mark``. Fields
+    newer than this SDK are ignored.
 
     Attributes:
         fusion: The stored hybrid fusion choice (memory-cloud v0.178.0+,
@@ -212,19 +213,31 @@ class SearchConfig(BaseModel):
             v0.189.0+, #3068; off by default), memories of any ``type`` that
             the reader (or an account linked to the reader's) wrote and the
             server judged to be about the user. While
-            the deployment runs the mark (``user_fact_mark_state`` ``on`` or
-            ``plan``), changing it takes the context owner or a
-            workspace owner/admin. ``None`` from an older server or a surface
-            that does not send it.
+            the deployment runs the mark (``user_fact_mark_state`` ``on``,
+            ``plan`` or ``context_off``), changing it takes the context owner
+            or a workspace owner/admin. ``None`` from an older server or a
+            surface that does not send it.
+        user_fact_mark: The stored per-context user-fact mark setting
+            (memory-cloud v0.193.0+, #3095): ``auto`` (the default, also for
+            a context that never set it) or ``off`` — no memory text of the
+            context goes to the judge model for the mark, and the lane
+            returns ``fact`` memories only (marks already stored are kept and
+            not read). Set with ``update_search_config(user_fact_mark=)``;
+            ``user_fact_mark_state`` says what applies now. A plain ``str``,
+            so a newer value passes; ``None`` from an older server.
         user_fact_mark_state: Whether the server-side user-fact mark runs
-            for the context's workspace (memory-cloud v0.190.0+, #3076),
-            whatever ``user_facts_lane`` says: ``off`` (the deployment does
-            not run the mark), ``on`` (memories of the context are judged
-            while ``user_facts_lane`` is on, within the deployment's daily
-            cap) or ``plan`` (the deployment runs the mark as a plan feature
-            and the workspace's plan does not include it: the lane returns
-            ``fact`` memories only and no memory text is sent to the judge
-            model). It explains why ``user_facts`` holds only ``fact`` rows.
+            for the context (memory-cloud v0.190.0+, #3076), whatever
+            ``user_facts_lane`` says: ``off`` (the deployment does not run
+            the mark), ``on`` (memories of the context are judged while
+            ``user_facts_lane`` is on, within the deployment's daily cap),
+            ``plan`` (the deployment runs the mark as a plan feature and the
+            workspace's plan does not include it) or, from v0.193.0 (#3095),
+            ``context_off`` (the mark is available for the workspace and this
+            context's ``user_fact_mark`` is ``off``). Under ``plan`` and
+            ``context_off`` the lane returns ``fact`` memories only and no
+            memory text is sent to the judge model; ``off`` and ``plan``
+            come first, so ``context_off`` means nothing else blocks the
+            mark. It explains why ``user_facts`` holds only ``fact`` rows.
             The owner rule for changing ``user_facts_lane`` follows the
             deployment, not the plan: it holds under ``plan`` too.
             Computed by the server and never sent: no argument sets it. A
@@ -278,6 +291,7 @@ class SearchConfig(BaseModel):
     fusion: str | None = None
     fusion_effective: str | None = None
     user_facts_lane: bool | None = None
+    user_fact_mark: str | None = None
     user_fact_mark_state: str | None = None
 
 
@@ -2926,6 +2940,15 @@ later as ``supersede_candidate``. ``"check"`` writes nothing when a live
 memory of the context is a near-duplicate and replies ``status:
 "duplicate_candidate"`` instead. ``"off"`` writes and never suggests for this
 memory, permanently (#2024)."""
+
+UserFactMark = Literal["auto", "off"]
+"""Valid ``update_search_config`` ``user_fact_mark`` values (memory-cloud v0.193.0+, #3095).
+
+``"auto"`` (the default) runs the user-fact mark while the context's
+``user_facts_lane`` is on, where the deployment and the plan run it; ``"off"``
+keeps every memory of the context away from the judge model of the mark, and
+the lane returns ``fact`` memories only. Request side; the stored value
+(:attr:`SearchConfig.user_fact_mark`) is a plain ``str``."""
 
 _MAX_CHARS_MIN = 10_000
 _MAX_CHARS_MAX = 100_000
