@@ -400,6 +400,16 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
             ["store_turns_ack", '"notice"', "notice_version", "unattended", "v0.193.0"],
         ),
         (KaguraClient.remember, ["store_turns_off", "store_turns_paused", "turns_per_day"]),
+        (
+            KaguraClient.update_memory,
+            [
+                "store_turns_off",
+                "store_turns_paused",
+                "turns_per_day",
+                "turn_memories",
+                "StoreTurnsBlock",
+            ],
+        ),
         (KaguraClient.bootstrap, ["include_turns", "StoreTurnsBlock", "#3091"]),
         (KaguraClient.changes_since, ["include_turns", "v0.193.0"]),
         (KaguraClient.list_matching, ["include_turns", "validation_error"]),

@@ -2854,7 +2854,17 @@ class KaguraClient:
             external_id: External resource ID for upsert lookup.
             summary: Updated summary (10-500 chars).
             content: Updated content.
-            type: Updated memory type.
+            type: Updated memory type. ``"conversation"`` on an upsert that
+                creates the memory is a stored conversation turn exactly as on
+                :meth:`remember` (memory-cloud v0.193.0+, #3091): a turn may
+                carry no pin, guardrail, supersede or link
+                (``validation_error``); with the context's ``store_turns``
+                setting off it is stored as an ordinary memory and the reply's
+                ``lint`` starts with ``store_turns_off``; on but paused or over
+                a turn quota it is refused (see ``Raises``). An upsert that
+                replaces an existing memory gets no ``store_turns_off`` lint.
+                Send a turn only when the context's
+                :class:`~kagura_memory.models.StoreTurnsBlock` says ``send``.
             importance: Updated importance (0.0-1.0).
             tags: Updated tags (replaces the list; ``[]`` clears it). At most
                 50, each at most 100 characters, as for :meth:`remember`. To
@@ -2983,9 +2993,20 @@ class KaguraClient:
                 reading the memory again.
             KaguraFeatureNotAvailableError: ``feature == "contexts"``: the
                 context has no writable slot because the plan dropped below
-                the workspace's contexts (memory-cloud v0.100.0+).
+                the workspace's contexts (memory-cloud v0.100.0+). An
+                upsert creating a ``type="conversation"`` memory in a context whose
+                ``store_turns`` setting is on but paused (v0.193.0+):
+                ``store_turns_paused`` is ``"deployment"`` or ``"plan"`` and
+                nothing was stored.
+            KaguraQuotaError: ``quota_type`` ``turn_memories`` (the
+                workspace's pool of stored turns is full) or ``turns_per_day``
+                (with ``resets_at``) for a stored turn (v0.193.0+).
             KaguraError: Server-side rejection, e.g. ``permission_denied`` for
-                a guardrail edit below context editor; ``validation_error`` for
+                a guardrail edit below context editor; ``code == "conflict"``
+                with ``details["reason"] == "store_turns_changed"`` (the
+                setting changed while a turn was written; nothing stored);
+                ``validation_error`` for a stored turn that carries a pin,
+                guardrail, supersede or link, or for
                 an accept with no live suggestion, a candidate written after
                 this memory or a pair that is not both the caller's own; or
                 ``code == "edge_exists"`` when a different declared edge kept
