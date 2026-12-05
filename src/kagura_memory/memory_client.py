@@ -176,7 +176,11 @@ class MemoryClient(KaguraRestClient):
         stored turns, whether this caller could turn it on (``can_change``,
         else ``disabled_reason``) and the notice to show before turning it
         on. Read access to the context is enough. A server older than
-        v0.193.0 answers ``404`` (:class:`KaguraNotFoundError`).
+        v0.193.0 answers ``404`` (:class:`KaguraNotFoundError`). From
+        v0.194.0 (#3098) the answer also carries ``unjudged_count`` (stored
+        turns the user-fact mark has not judged yet) and
+        ``unjudged_hold_days`` (how long past the retention period such a
+        turn is kept); both read ``None`` from an older server.
 
         A client that sends turns reads the ``context.store_turns`` block of
         :meth:`KaguraClient.get_context_info` or :meth:`KaguraClient.bootstrap`

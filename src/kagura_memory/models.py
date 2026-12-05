@@ -362,6 +362,16 @@ class StoreTurns(BaseModel):
         changed_at: When the setting last changed.
         changed_by: Who changed it last (a user id).
         turn_count: Live stored turns in the context.
+        unjudged_count: Of ``turn_count``, the stored turns the user-fact
+            mark has not judged yet (memory-cloud v0.194.0+, #3098). A daily
+            catch-up judges them, but the count promises no judgement: the
+            mark may be off for the context or capped for the day. ``None``
+            from an older server.
+        unjudged_hold_days: The deployment's ``TURN_UNJUDGED_HOLD_DAYS``
+            (memory-cloud v0.194.0+, default 7): days past the retention
+            period a turn not judged yet is kept, where the mark runs for the
+            context, so the catch-up can still judge it; ``0`` means such a
+            turn is removed at the period. ``None`` from an older server.
         can_change: Whether this caller could turn it on now (read without
             locks; the ``PUT`` decides again).
         disabled_reason: Why ``can_change`` is ``False``: ``permission``,
@@ -391,6 +401,8 @@ class StoreTurns(BaseModel):
     changed_at: datetime | None = None
     changed_by: str | None = None
     turn_count: int = 0
+    unjudged_count: int | None = None
+    unjudged_hold_days: int | None = None
     can_change: bool = False
     disabled_reason: str | None = None
     notice: str | None = None
@@ -448,12 +460,16 @@ class ContextStats(BaseModel):
     ``turn_memories`` (memory-cloud v0.193.0+, #3091) counts the context's
     live stored conversation turns, which ``total_memories`` includes; the
     server sends it only when there are some (``None`` otherwise).
+    ``turns_unjudged`` (memory-cloud v0.194.0+, #3098) counts those of them
+    the user-fact mark has not judged yet, sent only when above 0 (``None``
+    otherwise and from an older server).
     """
 
     total_memories: int
     working_memories: int = 0
     persistent_memories: int = 0
     turn_memories: int | None = None
+    turns_unjudged: int | None = None
     details: dict[str, Any] | None = None
 
 
