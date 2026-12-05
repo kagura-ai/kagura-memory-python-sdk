@@ -1735,11 +1735,13 @@ class MemberAPIKey(BaseModel):
     ``issued_by_other`` (memory-cloud v0.196.0+) is ``True`` when an account
     other than the holder issued the key — a workspace owner minted it with
     :meth:`WorkspaceClient.mint_member_key
-    <kagura_memory.workspace_client.WorkspaceClient.mint_member_key>`, or an
-    administrator rotated a connector's key. Such a key acts as a member at
-    most: the holder's private contexts answer 404, owner-only and workspace
-    administration operations 403 (``AUTH-101``; MCP ``permission_denied``),
-    and its role in a context is capped at editor. The holder can revoke it,
+    <kagura_memory.workspace_client.WorkspaceClient.mint_member_key>`, or it is
+    a connector key another administrator rotated before memory-cloud 0.196.0
+    (from 0.196.0 a rotated key is its holder's own, whoever rotates it).
+    Such a key acts as a member at most: the holder's private contexts answer
+    404, owner-only and workspace administration operations 403
+    (``AUTH-101``; MCP ``permission_denied``), and its role in a context is
+    capped at editor. The holder can revoke it,
     and a key the holder regenerates is the holder's own again. ``False``
     when absent (an older server).
     """
