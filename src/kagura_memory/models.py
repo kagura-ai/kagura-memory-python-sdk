@@ -362,17 +362,37 @@ class StoreTurns(BaseModel):
         changed_at: When the setting last changed.
         changed_by: Who changed it last (a user id).
         turn_count: Live stored turns in the context.
+        unjudged_count: Of ``turn_count``, the stored turns the user-fact
+            mark has not judged yet (memory-cloud v0.194.0+, #3098). A daily
+            catch-up judges them, but the count promises no judgement: the
+            mark may be off for the context or capped for the day. ``None``
+            from an older server.
+        unjudged_hold_days: The deployment's ``TURN_UNJUDGED_HOLD_DAYS``
+            (memory-cloud v0.194.0+, default 7): days past the retention
+            period a turn not judged yet is kept, where the mark runs for the
+            context, so the catch-up can still judge it; ``0`` means such a
+            turn is removed at the period. ``None`` from an older server.
         can_change: Whether this caller could turn it on now (read without
-            locks; the ``PUT`` decides again).
+            locks; the ``PUT`` decides again). From memory-cloud v0.195.0
+            (#3104) only a person's web session turns it on, so with an API
+            key or an OAuth access token — every credential this SDK holds —
+            it is ``False``.
         disabled_reason: Why ``can_change`` is ``False``: ``permission``,
-            ``deployment``, ``not_private``, ``share_key``, ``plan`` or
-            ``mark_off`` (the context's ``user_fact_mark`` is ``off``). A
-            plain ``str``.
-        notice: The notice to show a person before turning it on, one
-            paragraph per line. It is for a person to read and agree to:
-            never acknowledge it from unattended code.
-        notice_version: The version to send back as ``ack`` once the person
-            agreed.
+            ``deployment``, ``not_private``, ``share_key``, ``plan``,
+            ``mark_off`` (the context's ``user_fact_mark`` is ``off``) or,
+            from v0.195.0, ``web_session`` (this caller could, but only from
+            a web session: a person turns it on in the context's settings in
+            the web UI). A plain ``str``.
+        can_turn_off: Whether this caller could turn it off (memory-cloud
+            v0.195.0+): always for the person whose private context it is,
+            also as a workspace viewer and while the workspace is over its
+            capacity. ``False`` when absent (an older server).
+        notice: The notice a person reads before turning it on in the web UI,
+            one paragraph per line.
+        notice_version: The notice's version (``"3"`` from memory-cloud
+            v0.195.0, ``"2"`` on v0.194.0). Contexts turned on under an older
+            version stay on. The SDK never sends it back: turning the setting
+            on is for a person in the web UI.
         also_changed: Other settings a ``PUT`` changed —
             ``["user_facts_lane"]`` when turning ``store_turns`` on turned the
             context's user facts lane on.
@@ -391,8 +411,11 @@ class StoreTurns(BaseModel):
     changed_at: datetime | None = None
     changed_by: str | None = None
     turn_count: int = 0
+    unjudged_count: int | None = None
+    unjudged_hold_days: int | None = None
     can_change: bool = False
     disabled_reason: str | None = None
+    can_turn_off: bool = False
     notice: str | None = None
     notice_version: str | None = None
     also_changed: list[str] = Field(default_factory=list)
@@ -448,12 +471,16 @@ class ContextStats(BaseModel):
     ``turn_memories`` (memory-cloud v0.193.0+, #3091) counts the context's
     live stored conversation turns, which ``total_memories`` includes; the
     server sends it only when there are some (``None`` otherwise).
+    ``turns_unjudged`` (memory-cloud v0.194.0+, #3098) counts those of them
+    the user-fact mark has not judged yet, sent only when above 0 (``None``
+    otherwise and from an older server).
     """
 
     total_memories: int
     working_memories: int = 0
     persistent_memories: int = 0
     turn_memories: int | None = None
+    turns_unjudged: int | None = None
     details: dict[str, Any] | None = None
 
 
@@ -1704,6 +1731,19 @@ class MemberAPIKey(BaseModel):
     ``connector_id`` (v0.129.0+, #2299) is set when the key is a connector's
     shared key; ``None`` for an ordinary key. All four are ``None`` on older
     servers.
+
+    ``issued_by_other`` (memory-cloud v0.196.0+) is ``True`` when an account
+    other than the holder issued the key — a workspace owner minted it with
+    :meth:`WorkspaceClient.mint_member_key
+    <kagura_memory.workspace_client.WorkspaceClient.mint_member_key>`, or it is
+    a connector key another administrator rotated before memory-cloud 0.196.0
+    (from 0.196.0 a rotated key is its holder's own, whoever rotates it).
+    Such a key acts as a member at most: the holder's private contexts answer
+    404, owner-only and workspace administration operations 403
+    (``AUTH-101``; MCP ``permission_denied``), and its role in a context is
+    capped at editor. The holder can revoke it,
+    and a key the holder regenerates is the holder's own again. ``False``
+    when absent (an older server).
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -1723,6 +1763,7 @@ class MemberAPIKey(BaseModel):
     default_context_name: str | None = None
     agent_id: str | None = None
     connector_id: str | None = None
+    issued_by_other: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -2693,10 +2734,29 @@ class RememberBatchItemResult(BaseModel):
     of a refused stored conversation turn carries ``quota_type``
     (``turn_memories`` / ``turns_per_day``, with ``quota_exceeded``),
     ``store_turns_paused`` and ``gate`` (``feature_not_available``) or
-    ``reason`` (``conflict``) there.
+    ``reason`` (``conflict``) there. From v0.195.0 (#3104) an item of type
+    ``conversation`` for a context that does not store turns is such a
+    ``conflict`` row with ``reason`` ``store_turns_off`` (nothing stored):
+    :attr:`store_turns_off` reads it. When no item of the batch was written
+    (an atomic batch, or a non-atomic one whose every item was refused) the
+    server answers ``batch_failed``: no rows are parsed, and
+    :meth:`~kagura_memory.client.KaguraClient.remember_batch` raises
+    :class:`~kagura_memory.exceptions.KaguraStoreTurnsOffError` with the rows
+    in its ``details["results"]``.
     """
 
     model_config = ConfigDict(extra="allow")
+
+    @property
+    def store_turns_off(self) -> bool:
+        """``True`` for a ``conversation`` item refused because the context
+        does not store turns (memory-cloud v0.195.0+): stop sending turns for
+        the session, do not retry."""
+        return (
+            self.status == "error"
+            and self.error == "conflict"
+            and (self.model_extra or {}).get("reason") == "store_turns_off"
+        )
 
     index: int
     status: str

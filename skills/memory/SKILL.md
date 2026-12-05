@@ -125,10 +125,11 @@ Search options:
   `user_fact_type` (memory-cloud 0.189.0+) means the summary states something
   about the user but the type is none of `fact`, `preference`, `event`, `time`,
   `feedback`, `decision` and `needs-decision` (guardrails never get it): offer
-  to retype it. `store_turns_off` (memory-cloud 0.193.0+) means a
-  `conversation` memory reached a context that does not store conversation
-  turns and was kept as an ordinary memory. A newer server may send other
-  codes; show their `hint`.
+  to retype it. (memory-cloud 0.193.0-0.194.x also sent `store_turns_off`
+  for a `conversation` memory kept as an ordinary one; from 0.195.0 that
+  write is refused with a `conflict` whose reason is `store_turns_off`, and
+  nothing is stored.) A newer server may send other codes; show their
+  `hint`.
 - `recall` → `confidence` (read `confidence.level` first: `none` / `low` means
   probably not stored), `results` (ranked; each carries `memory_id` and
   `summary`) and `count`. Optional keys are absent when they do not apply:

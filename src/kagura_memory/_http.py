@@ -26,6 +26,7 @@ from .exceptions import (
     KaguraResponseError,
     KaguraServiceUnavailableError,
     KaguraStoreTurnsNoticeError,
+    KaguraStoreTurnsOffError,
     KaguraVersionConflictError,
     _exc_message,
 )
@@ -255,9 +256,11 @@ def normalize_notices(value: str) -> str:
 def normalize_tool_profile(value: str) -> str:
     """Validate a tool profile name (``?profile=``) before it goes into an MCP entry.
 
-    memory-cloud knows ``full``, ``core``, ``google`` and ``microsoft`` (the
-    last two v0.158.0+, case-sensitive) and fails ``tools/list`` for any other
-    name, so that list is left to the server. Refused here is what
+    memory-cloud knows ``full``, ``core``, ``google``, ``microsoft`` (both
+    v0.158.0+) and ``write`` (v0.195.0+: only ``remember``,
+    ``remember_batch``, ``update_memory`` and ``forget``), case-sensitive, and
+    fails ``tools/list`` for any other name, so that list is left to the
+    server. Refused here is what
     breaks the entry before the server sees it: a blank name, and one
     starting with ``-``, which ``kagura-mcp --tool-profile -x`` in a stored
     entry would read as a flag, so the proxy would not start (as
@@ -588,6 +591,56 @@ def version_conflict_error(
     ):
         return KaguraVersionConflictError(message)
     return None
+
+
+# ``reason`` of a ``conversation`` write to a context that does not store turns
+# (MCP ``conflict``, REST ``409 RES-002``; memory-cloud v0.195.0+, #3104).
+STORE_TURNS_OFF = "store_turns_off"
+
+# Why the SDK does not turn ``store_turns`` on (memory-cloud v0.195.0+, #3104).
+STORE_TURNS_WEB_ONLY = (
+    "store_turns is turned on by a person in the context's settings in the web UI, where "
+    "its notice is shown (memory-cloud v0.195.0+); an API key or OAuth access token can "
+    "read it and turn it off only"
+)
+
+
+def store_turns_off_error(
+    code: str, message: str, fields: Mapping[str, Any]
+) -> KaguraStoreTurnsOffError | None:
+    """Type the refusal of a ``conversation`` write where turns are not stored (SDK #364).
+
+    memory-cloud v0.195.0 (#3104) answers MCP ``conflict`` or REST
+    ``RES-002`` with ``reason == "store_turns_off"`` (the envelope's field on
+    MCP, ``details.reason`` on REST). Every other conflict is left to the
+    caller's generic mapping. The caller keeps the server's ``code`` and
+    fields on the error (:func:`annotate_server_error`).
+
+    ``remember_batch`` answers ``batch_failed`` when no item was written,
+    atomic or not, with the per-item rows in ``results``: when one of them is
+    a ``conflict`` row with ``reason == "store_turns_off"``, the batch is
+    typed the same way (``code`` stays ``batch_failed``).
+
+    Returns:
+        :class:`KaguraStoreTurnsOffError`, or ``None``.
+    """
+    if code in ("conflict", "RES-002") and fields.get("reason") == STORE_TURNS_OFF:
+        return KaguraStoreTurnsOffError(message)
+    if code == "batch_failed" and _has_store_turns_off_row(fields.get("results")):
+        return KaguraStoreTurnsOffError(message)
+    return None
+
+
+def _has_store_turns_off_row(rows: Any) -> bool:
+    """Whether a ``remember_batch`` ``results`` list holds a ``store_turns_off`` row."""
+    if not isinstance(rows, list):
+        return False
+    return any(
+        isinstance(row, Mapping)
+        and row.get("error") == "conflict"
+        and row.get("reason") == STORE_TURNS_OFF
+        for row in rows
+    )
 
 
 # ``details.reason`` of the REST ``409 RES-002`` that asks for the notice's

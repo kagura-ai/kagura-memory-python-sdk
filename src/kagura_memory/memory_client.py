@@ -13,9 +13,10 @@ MCP session:
   without tool hooks: the ``AGENTS.md`` export block or a preview of the MCP
   server ``instructions``, with the ``tool_triggered_version`` in a header.
 - ``GET`` / ``PUT /api/v1/contexts/{id}/store-turns`` — a context's
-  stored-conversation-turn setting, its retention period and the notice to
-  acknowledge before turning it on (memory-cloud #3091). The retention period
-  is set here or in the web UI only: MCP has no argument for it.
+  stored-conversation-turn setting and its retention period (memory-cloud
+  #3091). The SDK reads the setting, turns it off and sets the retention
+  period (here or in the web UI only: MCP has no argument for it); turning
+  it on is for a person in the web UI (memory-cloud v0.195.0+, #3104).
 
 Construction, credential resolution, lifecycle, and the base error mapping
 live in :class:`~kagura_memory._rest_base.KaguraRestClient` (#229); this
@@ -25,9 +26,9 @@ module keeps only the wire calls.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
-from ._http import normalize_add_tools, normalize_uuid
+from ._http import STORE_TURNS_WEB_ONLY, normalize_add_tools, normalize_uuid
 from ._rest_base import KaguraRestClient
 from .models import (
     GuardrailDigest,
@@ -37,10 +38,9 @@ from .models import (
     _validate_int_range,
 )
 
-# The server's bounds on ``turn_retention_days`` and ``ack`` (#3091).
+# The server's bounds on ``turn_retention_days`` (#3091).
 _TURN_RETENTION_MIN_DAYS = 1
 _TURN_RETENTION_MAX_DAYS = 365
-_STORE_TURNS_ACK_MAX_CHARS = 16
 
 GUARDRAIL_VERSION_HEADER = "X-Kagura-Guardrails-Tool-Triggered-Version"
 
@@ -48,7 +48,7 @@ GUARDRAIL_VERSION_HEADER = "X-Kagura-Guardrails-Tool-Triggered-Version"
 class MemoryClient(KaguraRestClient):
     """REST API client for tool guardrails (memory-cloud v0.74.0+) and a context's
     ``store_turns`` setting (:meth:`get_store_turns` / :meth:`set_store_turns`,
-    v0.193.0+).
+    v0.193.0+; turning it on is for a person in the web UI from v0.195.0).
 
     Every method works with an API key; a workspace-scoped key is confined to
     its workspace and an agent-bound key to its bindings. An OAuth token's
@@ -174,9 +174,16 @@ class MemoryClient(KaguraRestClient):
         conversation turns in this context, whether that is in effect now
         (``send``, else ``reason``), the retention period, the count of
         stored turns, whether this caller could turn it on (``can_change``,
-        else ``disabled_reason``) and the notice to show before turning it
-        on. Read access to the context is enough. A server older than
-        v0.193.0 answers ``404`` (:class:`KaguraNotFoundError`).
+        else ``disabled_reason``; from v0.195.0 ``web_session`` for an API
+        key or OAuth token that could otherwise, since only a person in the
+        web UI turns it on), whether it could turn it off (``can_turn_off``,
+        v0.195.0+) and the notice a person reads before turning it on. Read
+        access to the context is enough. A server older than
+        v0.193.0 answers ``404`` (:class:`KaguraNotFoundError`). From
+        v0.194.0 (#3098) the answer also carries ``unjudged_count`` (stored
+        turns the user-fact mark has not judged yet) and
+        ``unjudged_hold_days`` (how long past the retention period such a
+        turn is kept); both read ``None`` from an older server.
 
         A client that sends turns reads the ``context.store_turns`` block of
         :meth:`KaguraClient.get_context_info` or :meth:`KaguraClient.bootstrap`
@@ -200,42 +207,36 @@ class MemoryClient(KaguraRestClient):
         self,
         context_id: str,
         *,
-        enabled: bool | None = None,
-        ack: str | None = None,
+        enabled: Literal[False] | None = None,
         turn_retention_days: int | None = None,
         reset_turn_retention: bool = False,
     ) -> StoreTurns:
-        """Change a context's ``store_turns`` setting or its retention period.
+        """Turn a context's ``store_turns`` setting off, or change its retention period.
 
         ``PUT /api/v1/contexts/{id}/store-turns`` (memory-cloud v0.193.0+,
-        #3091). Needs the context owner or a workspace owner/admin with a
-        user credential: an agent credential, or anyone else, is refused
-        (``403``, :class:`KaguraConnectionError` with ``code ==
-        "AUTH-101"``). Sending the stored value changes nothing.
+        #3091). Sending the stored value changes nothing, and turning it off
+        deletes nothing: stored turns stay until their retention period ends
+        or they are deleted.
 
-        **Turning it on stores every conversation turn a connected client
-        sends to this context, unchanged, and sends each to the deployment's
-        judge model.** It needs a person's acknowledgement of a notice:
-        without ``ack`` (or with one that is not the current
-        ``notice_version``) nothing changes and
-        :class:`KaguraStoreTurnsNoticeError` carries the notice. Show it to
-        the person; only once they agree, call again with ``ack=``
-        its ``notice_version``. Never send ``ack`` from unattended code, and
-        never pass a version this process did not show. Turning it on also
-        turns the context's user facts lane on (``also_changed``); it needs a
-        private context (not shared or public, no resource id, not a
-        connector destination, no live share key), a deployment that stores
-        turns and runs the user-fact mark, the mark on the plan where it is a
-        plan feature, and the context's ``user_fact_mark`` set to ``auto``.
-        Turning it off deletes nothing: stored turns stay until their
-        retention period ends or they are deleted.
+        Turning it on is not here: from memory-cloud v0.195.0 (#3104) only a
+        person's web session turns it on, after reading its notice in the
+        context's settings in the web UI; an API key or an OAuth access token
+        is refused (``403`` ``AUTH-101``). ``enabled=True`` and the former
+        ``ack`` argument are gone (SDK 0.54.0).
+
+        ``enabled=False`` alone (memory-cloud v0.195.0+) works for the
+        context owner or a workspace owner/admin, and for the person whose
+        private context it is whatever their workspace role, also while the
+        workspace is over its capacity (``StoreTurns.can_turn_off`` says
+        whether this caller can). A change of the retention period needs the
+        context owner or a workspace owner/admin. Both need a user
+        credential: an agent credential is refused (``403``,
+        :class:`KaguraConnectionError` with ``code == "AUTH-101"``).
 
         Args:
             context_id: Context UUID.
-            enabled: ``True`` turns it on, ``False`` off. Omit to change only
-                the retention period.
-            ack: The ``notice_version`` of the notice the person agreed to;
-                only with ``enabled=True``, at most 16 characters.
+            enabled: ``False`` turns it off. Omit to change only the
+                retention period.
             turn_retention_days: The context's retention period, 1-365 days
                 (turns the user-fact mark did not keep, that are not pinned
                 or linked, are removed after it).
@@ -247,38 +248,24 @@ class MemoryClient(KaguraRestClient):
             :class:`~kagura_memory.models.StoreTurns` after the change.
 
         Raises:
-            ValueError: Nothing to change, ``ack`` without ``enabled=True``
-                or longer than 16 characters, ``turn_retention_days`` out of
-                range or not an ``int``, or both retention arguments (before
-                any request); ``context_id`` is not a UUID.
-            KaguraStoreTurnsNoticeError: Turning it on needs the notice's
-                acknowledgement (``409``, ``details["reason"] ==
-                "store_turns_notice_required"``); nothing changed.
-            KaguraFeatureNotAvailableError: The deployment does not store
-                turns or does not run the user-fact mark (``gate ==
-                "deployment"``), or the plan lacks the mark (``gate ==
-                "plan"``).
-            KaguraConnectionError: ``409`` with ``code == "RES-002"`` and
-                ``details["reason"]`` ``store_turns_private_only`` (the
-                context is not private), ``store_turns_share_key`` (revoke
-                its share keys first), ``store_turns_mark_off`` (set
-                ``user_fact_mark`` to ``auto`` first) or
-                ``store_turns_changed`` (the context changed hands meanwhile;
-                read it again); ``403`` (not the owner, or an agent
-                credential); ``422`` (a value the server refuses); a ``404``
-                from a server older than v0.193.0 is
-                :class:`KaguraNotFoundError`.
+            ValueError: Nothing to change, ``enabled`` other than ``False`` /
+                ``None`` (turning it on is for the web UI),
+                ``turn_retention_days`` out of range or not an ``int``, or
+                both retention arguments (before any request); ``context_id``
+                is not a UUID.
+            KaguraConnectionError: ``403`` (not allowed to change it, or an
+                agent credential); ``409`` with ``code == "RES-002"`` and
+                ``details["reason"] == "store_turns_changed"`` (the context
+                changed hands meanwhile; read it again); ``422`` (a value the
+                server refuses); a ``404`` from a server older than v0.193.0
+                is :class:`KaguraNotFoundError`.
         """
         ctx = normalize_uuid(context_id, label="context_id")
         body: dict[str, Any] = {}
         if enabled is not None:
-            body["enabled"] = enabled
-        if ack is not None:
-            if enabled is not True:
-                raise ValueError("ack is sent only with enabled=True")
-            if not isinstance(ack, str) or len(ack) > _STORE_TURNS_ACK_MAX_CHARS:
-                raise ValueError(f"ack must be a str of at most {_STORE_TURNS_ACK_MAX_CHARS} chars")
-            body["ack"] = ack
+            if enabled is not False:
+                raise ValueError(STORE_TURNS_WEB_ONLY)
+            body["enabled"] = False
         if turn_retention_days is not None and reset_turn_retention:
             raise ValueError("pass turn_retention_days or reset_turn_retention, not both")
         if turn_retention_days is not None:
@@ -293,7 +280,7 @@ class MemoryClient(KaguraRestClient):
             body["turn_retention_days"] = None
         if "enabled" not in body and "turn_retention_days" not in body:
             raise ValueError(
-                "nothing to change: pass enabled, turn_retention_days or reset_turn_retention"
+                "nothing to change: pass enabled=False, turn_retention_days or reset_turn_retention"
             )
         resp = await self._request("PUT", f"/api/v1/contexts/{ctx}/store-turns", json=body)
         return self._parse(StoreTurns, self._json(resp), "set_store_turns")

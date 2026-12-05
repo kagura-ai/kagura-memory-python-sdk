@@ -1,7 +1,7 @@
 """Store finished conversation turns only while the context asks for them.
 
-memory-cloud v0.193.0+ lets a context's owner turn on ``store_turns``: while it
-is on, a connected client stores every finished conversation turn, unchanged,
+memory-cloud v0.193.0+ lets a person turn on a context's ``store_turns`` (from
+v0.195.0 only in the context's settings in the web UI): while it is on, a connected client stores every finished conversation turn, unchanged,
 as a memory of type ``conversation``. The context says whether to send in the
 ``context.store_turns`` block of ``bootstrap`` / ``get_context_info``
 (``StoreTurnsBlock``): send only when the block is there and ``send`` is true.
@@ -13,11 +13,13 @@ The sending contract, as the server's ``guide(["store_turns"])`` gives it:
    ``content`` and a short ``summary``; no pin, no links. An ``external_id``
    of ``<session id>:<turn index>`` makes a retried call replace the turn
    instead of storing it twice.
-3. Stop for the session on the lint code ``store_turns_off``, an error with
-   ``store_turns_paused``, or a quota error whose ``quota_type`` is
-   ``turn_memories`` or ``turns_per_day``. Drop a turn another refusal hits.
-4. Never turn the setting on from code like this: it needs a person to read
-   and accept a notice (``update_context(store_turns=True)`` returns it).
+3. Stop for the session on ``KaguraStoreTurnsOffError`` (memory-cloud
+   v0.195.0+: the context does not store turns; on v0.193.0-v0.194.x the lint
+   code ``store_turns_off``), an error with ``store_turns_paused``, or a quota
+   error whose ``quota_type`` is ``turn_memories`` or ``turns_per_day``. Drop
+   a turn another refusal hits.
+4. Never turn the setting on from code like this: a person turns it on in the
+   web UI after reading its notice, and the SDK cannot.
 
     export KAGURA_API_KEY="kagura_..."
     export KAGURA_MCP_URL="https://.../mcp"
@@ -37,6 +39,7 @@ from kagura_memory import (
     KaguraError,
     KaguraFeatureNotAvailableError,
     KaguraQuotaError,
+    KaguraStoreTurnsOffError,
     StoreTurnsBlock,
 )
 
@@ -78,6 +81,9 @@ class TurnSender:
                 content=f"User: {user_message}\n\nAssistant: {assistant_reply}",
                 type=self.block.type,
             )
+        except KaguraStoreTurnsOffError:
+            self.block = None  # the context does not store turns: stop for this session
+            return
         except KaguraFeatureNotAvailableError as e:
             if e.store_turns_paused is not None:
                 self.block = None  # paused: stop for this session
@@ -91,7 +97,7 @@ class TurnSender:
         except KaguraError:
             return  # any other refusal: drop this turn and go on
         if any(item.get("code") == "store_turns_off" for item in reply.get("lint") or []):
-            self.block = None  # the setting was turned off: stop for this session
+            self.block = None  # memory-cloud v0.193.0-v0.194.x: the setting was off
 
 
 async def main() -> None:

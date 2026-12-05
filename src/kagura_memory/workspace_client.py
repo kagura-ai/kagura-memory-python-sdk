@@ -477,6 +477,16 @@ class WorkspaceClient(KaguraRestClient):
         agent-bound keys are deleted, an active agent left with no live key
         is set ``suspended``, and an agent they registered is re-owned to
         the workspace owner.
+
+        Since v0.195.0 (#3110) the member's private contexts are deleted
+        with everything in them (stored conversation turns and other
+        members' entries included) instead of passing to the owner, and so
+        are their entries in other members' private contexts; shared
+        contexts, their entries there and a private context that is a
+        connector write target still pass to the owner. Since v0.196.0 a
+        connector key that moves to the owner gets a new secret: the old one
+        stops working at once, and a worker configured with a static key
+        needs the new one (a rotation by the key's owner returns it).
         """
         workspace_id = _normalize_workspace_id(workspace_id)
         await self._request(
@@ -588,6 +598,14 @@ class WorkspaceClient(KaguraRestClient):
         Since memory-cloud v0.83.0 (#1752) the target member gets a
         security email, at a verified address, for every key minted for
         them; it never carries the key.
+
+        From memory-cloud v0.196.0 the minted key is marked
+        ``issued_by_other`` (:class:`~kagura_memory.models.MemberAPIKey`):
+        it acts as a member at most and opens none of the member's private
+        contexts (404 there), creates no context, mints no key and passes no
+        owner or admin check (403 ``AUTH-101``), and its role in a context
+        is capped at editor. Give such a workload a shared context, or let
+        the member issue its key.
         """
         workspace_id = _normalize_workspace_id(workspace_id)
         expires_days = _require_int(expires_days, "expires_days")

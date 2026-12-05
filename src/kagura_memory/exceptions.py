@@ -271,19 +271,13 @@ class KaguraVersionConflictError(KaguraError):
 
 
 class KaguraStoreTurnsNoticeError(KaguraError):
-    """Turning ``store_turns`` on needs a person's acknowledgement (memory-cloud v0.193.0+).
+    """The ``store_turns`` notice refusal of memory-cloud v0.193.0-v0.194.x (#3091).
 
-    ``MemoryClient.set_store_turns(enabled=True)`` without ``ack`` — or with
-    an ``ack`` that is not the current notice's version — changes nothing,
-    and the server answers ``409 RES-002`` with ``details.reason ==
-    "store_turns_notice_required"`` and the notice (#3091). Show
-    :attr:`notice` to the person whose conversations would be stored; only
-    once they agree, call again with ``ack=`` :attr:`notice_version`. Never
-    acknowledge it from unattended code.
-
-    The MCP twin, ``KaguraClient.update_context(store_turns=True)``, does not
-    raise: it returns ``{"status": "notice", "notice", "notice_version",
-    "message"}``.
+    No SDK method raises it from 0.54.0: memory-cloud v0.195.0 (#3104) turns
+    ``store_turns`` on only from a person's web session, so the SDK no longer
+    sends ``ack`` or turns the setting on. The class stays importable, and a
+    REST ``409 RES-002`` with ``details.reason ==
+    "store_turns_notice_required"`` is still typed as this error.
 
     ``code`` is ``"RES-002"`` and ``details`` keeps what the server sent.
     """
@@ -297,6 +291,34 @@ class KaguraStoreTurnsNoticeError(KaguraError):
     def notice_version(self) -> str | None:
         """The version to send back as ``ack`` once the person agreed."""
         return _str_detail(self, "notice_version")
+
+
+class KaguraStoreTurnsOffError(KaguraError):
+    """A ``conversation`` write to a context that does not store turns (memory-cloud v0.195.0+).
+
+    ``remember``, ``update_memory(external_id=...)`` and an edit that gives
+    another memory the type ``conversation`` are refused when the context's
+    ``store_turns`` setting is off, and in every context that cannot store
+    turns (shared, public, a resource or connector context): MCP ``conflict``
+    or REST ``409 RES-002``, each with ``details["reason"] ==
+    "store_turns_off"`` (#3104). Nothing was stored. Treat it as "this
+    context does not store turns": stop sending turns for the session and do
+    not retry. A person turns the setting on in the context's settings in the
+    web UI; the SDK cannot.
+
+    Before v0.195.0 such a write was stored as an ordinary memory with the
+    lint code ``store_turns_off``; that lint no longer exists. A
+    ``remember_batch`` item refused this way is an ``error`` row instead
+    (:attr:`RememberBatchItemResult.store_turns_off
+    <kagura_memory.models.RememberBatchItemResult.store_turns_off>`) when
+    another item was written. When none was (an atomic batch, or every item
+    refused), the batch raises this error with ``code == "batch_failed"`` and
+    the rows in ``details["results"]``.
+
+    A subclass of :class:`KaguraError`, so ``except KaguraError`` and a check
+    of ``code == "conflict"`` (``"batch_failed"`` for a batch) keep catching
+    it. ``code`` and ``details`` keep what the server sent.
+    """
 
 
 def _int_detail(err: KaguraError, key: str) -> int | None:
@@ -388,7 +410,13 @@ class KaguraQuotaError(KaguraError):
         gate: ``"quota"`` on server v0.75.0+, else ``None``.
         feature: The feature the cap belongs to, when it belongs to one.
         required_plan: Plan key of the lowest tier that raises the cap, or
-            ``None`` when no tier does.
+            ``None`` when no tier does. From memory-cloud v0.196.0 (#3111)
+            it is the first plan above the workspace's whose base plus the
+            bonus the workspace holds covers the request (the count in use
+            plus what was asked for), so it can name a lower plan than
+            before, and ``None`` means no plan holds the request (also on
+            the top plan). Do not derive a plan client-side when it is
+            ``None``.
         required_plan_display: Display label of ``required_plan``, e.g.
             ``"L"``.
         current_plan: The workspace's plan key.

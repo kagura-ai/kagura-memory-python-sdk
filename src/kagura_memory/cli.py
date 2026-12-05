@@ -2711,11 +2711,12 @@ _TOOL_PROFILE_HELP = (
     "Add ?profile=NAME to the upstream MCP URL (server v0.73.0+): the tools tools/list "
     "shows. Without it memory-cloud 0.93.0+ lists 'core' (21 tools on 0.141.0); 'full' "
     "lists every tool (72); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
-    "without describe_tools and guide. The server knows only these four (case-sensitive) "
-    "and fails tools/list for any other name. A profile is a view, not an authorization "
-    "boundary: tools/call reaches an unlisted tool too, except that the google views "
-    "refuse describe_tools and guide (unknown_tool). A ?tools= allowlist already on the "
-    "URL wins over it."
+    "without describe_tools and guide; 'write' (v0.195.0+) lists only remember, "
+    "remember_batch, update_memory and forget. The server knows only these five "
+    "(case-sensitive) and fails tools/list for any other name. A profile is a view, "
+    "not an authorization boundary: tools/call reaches an unlisted tool too, except that "
+    "the google views refuse describe_tools and guide (unknown_tool). A ?tools= "
+    "allowlist already on the URL wins over it."
 )
 _ADD_TOOLS_HELP = (
     "Add ?add_tools= to the upstream MCP URL (server v0.129.0+): tools listed on top of "
