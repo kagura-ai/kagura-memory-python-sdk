@@ -7,6 +7,17 @@ period: ``GET`` / ``PUT .../store-turns`` add ``unjudged_count`` and
 ``unjudged_hold_days`` (``StoreTurns``), and ``get_context_info`` adds
 ``stats.turns_unjudged`` when it is above 0 (``ContextStats``). Additive: a
 reply from an older server parses with ``None``.
+
+**#364.** memory-cloud v0.195.0 (memory-cloud#3104): a ``conversation`` write
+to a context that does not store turns is refused (``conflict`` /
+``RES-002`` with ``reason`` ``store_turns_off``; the lint of that name is
+gone), which the SDK types as ``KaguraStoreTurnsOffError`` and, per
+``remember_batch`` row, ``RememberBatchItemResult.store_turns_off``. Only a web
+session turns ``store_turns`` on: the SDK drops ``store_turns_ack`` / ``ack``
+and refuses ``True`` locally, and keeps reading and turning it off.
+``StoreTurns`` gains ``can_turn_off`` and the ``disabled_reason`` value
+``web_session``; the notice is version ``"3"``. The ``write`` tool profile
+(memory-cloud#3107) is documented; the SDK passes profile names through.
 """
 
 from __future__ import annotations
@@ -17,7 +28,17 @@ from typing import Any
 import httpx
 import pytest
 
-from kagura_memory import ContextInfo, KaguraClient, MemoryClient, StoreTurns
+from kagura_memory import (
+    ContextInfo,
+    KaguraClient,
+    KaguraError,
+    KaguraStoreTurnsNoticeError,
+    KaguraStoreTurnsOffError,
+    MemoryClient,
+    RememberBatchItemResult,
+    StoreTurns,
+)
+from kagura_memory._http import normalize_tool_profile, store_turns_off_error
 
 CTX = "11111111-2222-3333-4444-555555555555"
 
@@ -141,3 +162,235 @@ async def test_get_context_info_reads_turns_unjudged() -> None:
 async def test_get_context_info_without_turns_unjudged_reads_none() -> None:
     info, _ = await _run(_context_info(turn_memories=5), lambda c: c.get_context_info(CTX))
     assert info.stats.turns_unjudged is None
+
+
+# ===========================================================================
+# #364: store_turns tightened (memory-cloud v0.195.0, #3104, #3107)
+# ===========================================================================
+
+# turn_store.OFF_MESSAGE at v0.195.0.
+_OFF_MESSAGE = (
+    "This context does not store conversation turns, so a memory of type 'conversation' "
+    "is not accepted here. Nothing was stored."
+)
+# mcp_server/tools/_errors.py describe_tool_exception(ConflictError(reason=...)).
+_OFF_ENVELOPE = {
+    "status": "error",
+    "error": "conflict",
+    "message": _OFF_MESSAGE,
+    "reason": "store_turns_off",
+    "help": "Read the target's current state before deciding whether to call again.",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.remember(CTX, summary="User asked about X", content="...", type="conversation"),
+        lambda c: c.update_memory(
+            CTX, external_id="s:0", summary="User asked about X", content="...", type="conversation"
+        ),
+        lambda c: c.update_memory(CTX, memory_id=CTX, type="conversation"),
+    ],
+    ids=["remember", "upsert", "type-change"],
+)
+async def test_a_conversation_write_where_turns_are_off_is_typed(call: Any) -> None:
+    with pytest.raises(KaguraStoreTurnsOffError) as excinfo:
+        await _run(_OFF_ENVELOPE, call)
+    err = excinfo.value
+    assert isinstance(err, KaguraError)
+    assert (err.code, err.details["reason"]) == ("conflict", "store_turns_off")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["store_turns_changed", "store_turns_on", None])
+async def test_other_conflicts_stay_plain(reason: str | None) -> None:
+    envelope = {"status": "error", "error": "conflict", "message": "Refused."}
+    if reason is not None:
+        envelope["reason"] = reason
+    with pytest.raises(KaguraError) as excinfo:
+        await _run(envelope, lambda c: c.remember(CTX, summary="Some summary", content="x"))
+    assert type(excinfo.value) is KaguraError
+
+
+@pytest.mark.parametrize(
+    ("code", "fields", "typed"),
+    [
+        ("conflict", {"reason": "store_turns_off"}, True),
+        ("RES-002", {"reason": "store_turns_off"}, True),
+        ("RES-002", {"reason": "version_conflict"}, False),
+        ("validation_error", {"reason": "store_turns_off"}, False),
+    ],
+)
+def test_store_turns_off_error_reads_both_surfaces(
+    code: str, fields: dict[str, Any], typed: bool
+) -> None:
+    err = store_turns_off_error(code, "refused", fields)
+    assert isinstance(err, KaguraStoreTurnsOffError) is typed
+
+
+def test_store_turns_off_is_not_the_notice_error() -> None:
+    assert not issubclass(KaguraStoreTurnsOffError, KaguraStoreTurnsNoticeError)
+
+
+@pytest.mark.asyncio
+async def test_remember_batch_row_says_store_turns_off() -> None:
+    reply = {
+        "status": "partial",
+        "results": [
+            {"index": 0, "status": "success", "memory_id": CTX, "scope": "context"},
+            {
+                "index": 1,
+                "status": "error",
+                "error": "conflict",
+                "message": _OFF_MESSAGE,
+                "reason": "store_turns_off",
+            },
+            {
+                "index": 2,
+                "status": "error",
+                "error": "conflict",
+                "message": "Changed.",
+                "reason": "store_turns_changed",
+            },
+        ],
+        "count": 3,
+        "succeeded": 1,
+        "failed": 2,
+    }
+    items = [
+        {"summary": "A fact about X", "content": "x", "type": "fact"},
+        {"summary": "User asked about X", "content": "x", "type": "conversation"},
+        {"summary": "User asked about Y", "content": "y", "type": "conversation"},
+    ]
+    result, _ = await _run(reply, lambda c: c.remember_batch(CTX, items))
+    assert [row.store_turns_off for row in result.results] == [False, True, False]
+    assert result.results[1].model_extra == {"reason": "store_turns_off"}
+
+
+def test_batch_row_without_a_reason_is_not_store_turns_off() -> None:
+    row = RememberBatchItemResult.model_validate(
+        {"index": 0, "status": "error", "error": "conflict", "message": "x"}
+    )
+    assert row.store_turns_off is False
+
+
+@pytest.mark.asyncio
+async def test_update_context_turns_store_turns_off_only() -> None:
+    _, arguments = await _run(
+        {"status": "success", "updated_fields": ["store_turns"]},
+        lambda c: c.update_context(CTX, store_turns=False),
+    )
+    assert arguments == {"context_id": CTX, "store_turns": False}
+
+
+@pytest.mark.asyncio
+async def test_update_context_refuses_turning_store_turns_on() -> None:
+    sent: list[dict[str, Any]] = []
+    client = _wire_client({"status": "success"}, sent)
+    try:
+        with pytest.raises(ValueError, match="web UI"):
+            await client.update_context(CTX, store_turns=True)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            await client.update_context(CTX, store_turns=True, store_turns_ack="3")  # type: ignore[call-arg]
+    finally:
+        await client.close()
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_update_context_permission_denied_passes_through() -> None:
+    envelope = {
+        "status": "error",
+        "error": "permission_denied",
+        "message": "store_turns is turned on in the context's settings in the web UI ...",
+    }
+    with pytest.raises(KaguraError) as excinfo:
+        await _run(envelope, lambda c: c.update_context(CTX, store_turns=False))
+    assert excinfo.value.code == "permission_denied"
+
+
+# models/schemas.py StoreTurnsResponse at v0.195.0, read with an API key.
+_STORE_TURNS_V0195 = {
+    **_STORE_TURNS_V0194,
+    "enabled": False,
+    "send": False,
+    "reason": "off",
+    "can_change": False,
+    "disabled_reason": "web_session",
+    "can_turn_off": True,
+    "notice_version": "3",
+}
+
+
+@pytest.mark.asyncio
+async def test_get_store_turns_reads_web_session_and_can_turn_off() -> None:
+    requests: list[httpx.Request] = []
+    client = _memory_client(200, _STORE_TURNS_V0195, requests)
+    try:
+        state = await client.get_store_turns(CTX)
+    finally:
+        await client.close()
+    assert (state.can_change, state.disabled_reason) == (False, "web_session")
+    assert (state.can_turn_off, state.notice_version) == (True, "3")
+
+
+def test_can_turn_off_defaults_to_false_on_an_older_server() -> None:
+    older = {k: v for k, v in _STORE_TURNS_V0195.items() if k != "can_turn_off"}
+    assert StoreTurns.model_validate(older).can_turn_off is False
+
+
+@pytest.mark.asyncio
+async def test_set_store_turns_turns_it_off() -> None:
+    requests: list[httpx.Request] = []
+    client = _memory_client(200, _STORE_TURNS_V0195, requests)
+    try:
+        state = await client.set_store_turns(CTX, enabled=False)
+    finally:
+        await client.close()
+    assert json.loads(requests[0].content) == {"enabled": False}
+    assert state.enabled is False
+
+
+@pytest.mark.asyncio
+async def test_set_store_turns_refuses_turning_it_on_and_ack() -> None:
+    requests: list[httpx.Request] = []
+    client = _memory_client(200, _STORE_TURNS_V0195, requests)
+    try:
+        with pytest.raises(ValueError, match="web UI"):
+            await client.set_store_turns(CTX, enabled=True)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            await client.set_store_turns(CTX, enabled=False, ack="3")  # type: ignore[call-arg]
+    finally:
+        await client.close()
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_set_store_turns_web_session_refusal_passes_through() -> None:
+    """Should a caller reach the PUT anyway, the 403 stays the server's AUTH-101."""
+    requests: list[httpx.Request] = []
+    body = {
+        "error": "AUTH-101",
+        "message": "store_turns is turned on in the context's settings in the web UI ...",
+        "details": {"reason": "store_turns_web_session"},
+    }
+    client = _memory_client(403, body, requests)
+    try:
+        with pytest.raises(KaguraError) as excinfo:
+            await client.set_store_turns(CTX, turn_retention_days=30)
+    finally:
+        await client.close()
+    assert excinfo.value.code == "AUTH-101"
+
+
+def test_write_profile_passes_through() -> None:
+    assert normalize_tool_profile(" write ") == "write"
+
+
+def test_no_sdk_signature_takes_an_ack() -> None:
+    import inspect
+
+    assert "store_turns_ack" not in inspect.signature(KaguraClient.update_context).parameters
+    assert "ack" not in inspect.signature(MemoryClient.set_store_turns).parameters

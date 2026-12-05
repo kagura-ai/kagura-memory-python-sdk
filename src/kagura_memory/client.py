@@ -20,6 +20,7 @@ from pydantic import BaseModel as _BaseModel
 from ._auth import _OAuthAuth, _resolve_auth, _StaticAuth
 from ._http import (
     SDK_VERSION,
+    STORE_TURNS_WEB_ONLY,
     ErrorBody,
     _opt_int,
     annotate_server_error,
@@ -30,6 +31,7 @@ from ._http import (
     parse_response,
     parse_response_list,
     raise_for_kagura_status,
+    store_turns_off_error,
     validate_coordinate,
     validate_https_url,
     validate_lat_lon,
@@ -355,7 +357,11 @@ class KaguraClient:
                 ``?add_tools=`` cannot bring back, and refuse both at
                 ``tools/call``, so :meth:`describe_tools` and :meth:`guide`
                 raise :class:`KaguraError` with ``code == "unknown_tool"``
-                there. On those views :meth:`recall` makes no learning
+                there. ``?profile=write`` (v0.195.0+, memory-cloud#3107)
+                lists only ``remember``, ``remember_batch``, ``update_memory``
+                and ``forget``, for an agent that only saves memories; like
+                every profile it is a view, not a permission boundary. On
+                the google views :meth:`recall` makes no learning
                 writes and :meth:`bootstrap` carries no service ``notices``
                 (v0.161.0). ``?context=<uuid>`` (v0.114.0+) names a default
                 context for tools called without ``context_id``,
@@ -755,10 +761,15 @@ class KaguraClient:
                 it may carry no ``delivery_mode="always"``, no
                 ``details["tool_trigger"]``, no ``supersedes``,
                 ``linked_memory_ids`` or ``linked_source_uris``
-                (``validation_error``). With the setting off it is stored as
-                an ordinary memory and the reply's ``lint`` starts with
-                ``store_turns_off``; on but paused, nothing is stored (see
-                ``Raises``). Send a turn only when the context's
+                (``validation_error``). From v0.195.0 (#3104) a
+                ``conversation`` write to a context that does not store turns
+                (the setting off, or a shared, public, resource or connector
+                context) is refused with
+                :class:`~kagura_memory.exceptions.KaguraStoreTurnsOffError`
+                and nothing is stored (v0.193.0-v0.194.x stored it as an
+                ordinary memory with the lint ``store_turns_off``); on but
+                paused, nothing is stored either (see ``Raises``). Send a
+                turn only when the context's
                 :class:`~kagura_memory.models.StoreTurnsBlock` says ``send``.
             importance: Importance score (0.0-1.0).
             tags: Optional tags: at most 50, each at most 100 characters —
@@ -880,11 +891,11 @@ class KaguraClient:
             the ``type`` is none of ``fact``, ``preference``, ``event``,
             ``time``, ``feedback``, ``decision``, ``needs-decision`` and,
             from v0.193.0, ``conversation``, and the memory is no
-            ``details.tool_trigger`` guardrail); ``store_turns_off``
-            (v0.193.0+, #3091): a ``type="conversation"`` write reached a
-            context whose ``store_turns`` setting is off and was stored as an
-            ordinary memory — a client that sends turns stops for the
-            session on it. The set is
+            ``details.tool_trigger`` guardrail). v0.193.0-v0.194.x also sent
+            ``store_turns_off`` for a ``type="conversation"`` write stored as
+            an ordinary memory; from v0.195.0 that write is refused instead
+            (:class:`~kagura_memory.exceptions.KaguraStoreTurnsOffError`).
+            The set is
             open: a newer server may add codes, so branch on the ones you
             know and show the ``hint`` of any other. The memory is stored
             either way; act on a hint with :meth:`update_memory`. Since
@@ -935,6 +946,11 @@ class KaguraClient:
                 workspace's pool of stored turns is full) or ``turns_per_day``
                 (with ``resets_at``) for a stored turn (v0.193.0+); other
                 writes are not affected.
+            KaguraStoreTurnsOffError: A ``type="conversation"`` write to a
+                context that does not store turns (v0.195.0+; ``code ==
+                "conflict"``, ``details["reason"] == "store_turns_off"``):
+                nothing stored. Stop sending turns for the session; do not
+                retry.
             KaguraError: Server-side rejection, e.g. ``permission_denied`` or
                 ``validation_error`` for a guardrail write (or a stored turn
                 that carries a pin, guardrail, supersede or link), ``code ==
@@ -2858,11 +2874,17 @@ class KaguraClient:
                 creates the memory is a stored conversation turn exactly as on
                 :meth:`remember` (memory-cloud v0.193.0+, #3091): a turn may
                 carry no pin, guardrail, supersede or link
-                (``validation_error``); with the context's ``store_turns``
-                setting off it is stored as an ordinary memory and the reply's
-                ``lint`` starts with ``store_turns_off``; on but paused or over
-                a turn quota it is refused (see ``Raises``). An upsert that
-                replaces an existing memory gets no ``store_turns_off`` lint.
+                (``validation_error``); on but paused or over a turn quota it
+                is refused (see ``Raises``). From v0.195.0 (#3104): where the
+                context does not store turns it is refused with
+                :class:`~kagura_memory.exceptions.KaguraStoreTurnsOffError`
+                (v0.193.0-v0.194.x stored it with the lint
+                ``store_turns_off``); an edit cannot give another memory the
+                type ``conversation`` (``KaguraStoreTurnsOffError`` while the
+                setting is off, ``validation_error`` while it is on); a
+                stored turn stays one whatever type an edit gives it; and an
+                ``external_id`` replacement of a stored turn must itself send
+                ``type="conversation"`` (``validation_error`` otherwise).
                 Send a turn only when the context's
                 :class:`~kagura_memory.models.StoreTurnsBlock` says ``send``.
             importance: Updated importance (0.0-1.0).
@@ -3001,12 +3023,20 @@ class KaguraClient:
             KaguraQuotaError: ``quota_type`` ``turn_memories`` (the
                 workspace's pool of stored turns is full) or ``turns_per_day``
                 (with ``resets_at``) for a stored turn (v0.193.0+).
+            KaguraStoreTurnsOffError: ``type="conversation"`` where the
+                context does not store turns (v0.195.0+; ``code ==
+                "conflict"``, ``details["reason"] == "store_turns_off"``):
+                an upsert that would store a turn, or an edit that would give
+                another memory that type. Nothing written; do not retry.
             KaguraError: Server-side rejection, e.g. ``permission_denied`` for
                 a guardrail edit below context editor; ``code == "conflict"``
                 with ``details["reason"] == "store_turns_changed"`` (the
                 setting changed while a turn was written; nothing stored);
                 ``validation_error`` for a stored turn that carries a pin,
-                guardrail, supersede or link, or for
+                guardrail, supersede or link, for a type change to
+                ``conversation`` while the setting is on, for an
+                ``external_id`` replacement of a stored turn without
+                ``type="conversation"`` (v0.195.0+), or for
                 an accept with no live suggestion, a candidate written after
                 this memory or a pair that is not both the caller's own; or
                 ``code == "edge_exists"`` when a different declared edge kept
@@ -3644,11 +3674,14 @@ class KaguraClient:
             is stored — do not resend. ``lint`` (v0.156.0+) names the
             batch-level keys the server took from the items. An item of type
             ``conversation`` follows :meth:`remember`'s stored-turn rules
-            (memory-cloud v0.193.0+, #3091): its row's ``lint`` may hold
-            ``store_turns_off``, and a refused one is an ``error`` row
-            carrying ``quota_type`` (``turn_memories`` / ``turns_per_day``),
-            ``store_turns_paused`` with ``gate``, or a conflict's ``reason``
-            (the row's ``model_extra``).
+            (memory-cloud v0.193.0+, #3091): a refused one is an ``error``
+            row carrying ``quota_type`` (``turn_memories`` /
+            ``turns_per_day``), ``store_turns_paused`` with ``gate``, or a
+            conflict's ``reason`` (the row's ``model_extra``). From v0.195.0
+            (#3104) an item for a context that does not store turns is a
+            ``conflict`` row with ``reason`` ``store_turns_off``
+            (:attr:`~kagura_memory.models.RememberBatchItemResult.store_turns_off`);
+            v0.193.0-v0.194.x stored it with that lint code instead.
 
         Raises:
             ValueError: ``items`` is empty or holds more than 50 items, an
@@ -4048,8 +4081,7 @@ class KaguraClient:
         is_public: bool | None = None,
         is_locked: bool | None = None,
         *,
-        store_turns: bool | None = None,
-        store_turns_ack: str | None = None,
+        store_turns: Literal[False] | None = None,
     ) -> dict[str, Any]:
         """Update an existing context's settings.
 
@@ -4074,64 +4106,46 @@ class KaguraClient:
                 refused with ``cannot_make_private`` while it has a
                 ``resource_id``.
             is_locked: Lock/unlock context. Locked contexts cannot be deleted.
-            store_turns: Store whole conversation turns in this context
-                (memory-cloud v0.193.0+, #3091): while on, a connected client
-                stores every finished turn, the user's message and the
-                assistant's reply unchanged, as a memory of type
-                ``conversation``, and each is sent to the deployment's judge
-                model. ``True`` without ``store_turns_ack`` changes nothing
-                and **returns** ``{"status": "notice", "notice",
-                "notice_version", "message"}`` (not an error): show
-                ``notice`` to the person whose conversations would be stored
-                and, only once they agree, call again with ``store_turns=True,
-                store_turns_ack=<notice_version>``. Never acknowledge it from
-                unattended code. Turning it on also turns the user facts lane
-                on (the success reply adds ``also_changed:
-                ["user_facts_lane"]`` and the ``store_turns`` block); turning
-                it off deletes nothing. The context owner or a workspace
-                owner/admin with a user credential (an agent credential is
-                refused); a private context only (see ``Raises``). Not on the
-                ``?profile=google`` / ``microsoft`` views
-                (``validation_error``). The retention period is set over REST
-                (:meth:`MemoryClient.set_store_turns
+            store_turns: ``False`` turns off storing whole conversation
+                turns in this context (memory-cloud v0.193.0+, #3091); turning
+                it off deletes nothing. From v0.195.0 (#3104) it works for the
+                context owner or a workspace owner/admin, and for the person
+                whose private context it is whatever their workspace role,
+                also while the workspace is over its capacity; an agent
+                credential is refused (``permission_denied``). Turning it on
+                is not possible here: only a person's web session turns it on,
+                after reading its notice in the context's settings in the web
+                UI, and the server refuses ``store_turns=true`` over MCP
+                (``permission_denied``), so ``True`` is a local
+                ``ValueError`` (SDK 0.54.0, which also dropped
+                ``store_turns_ack``; the server refuses that argument as
+                unknown). Not on the ``?profile=google`` / ``microsoft``
+                views (``validation_error``). The retention period is set
+                over REST (:meth:`MemoryClient.set_store_turns
                 <kagura_memory.memory_client.MemoryClient.set_store_turns>`)
                 or in the web UI. Keyword-only, sent only when not ``None``;
                 v0.82.0-v0.192.x refuse it (``invalid_argument``).
-            store_turns_ack: The ``notice_version`` of the notice the person
-                agreed to; only with ``store_turns=True`` (``ValueError``
-                otherwise, the server's ``validation_error``). Keyword-only.
 
         Returns:
-            Updated context dict — or, for ``store_turns=True`` without a
-            matching ``store_turns_ack``, the ``status: "notice"`` reply
-            described above, with nothing in the call applied: check
-            ``result["status"]``. From v0.193.0 a call with ``store_turns``
-            carries the ``store_turns`` block while the setting is on (see
-            :class:`~kagura_memory.models.StoreTurnsBlock`).
+            Updated context dict. From v0.193.0 a call with ``store_turns``
+            carries the ``store_turns`` block while the setting is still on
+            (see :class:`~kagura_memory.models.StoreTurnsBlock`).
 
         Raises:
-            ValueError: ``store_turns_ack`` without ``store_turns=True``
+            ValueError: ``store_turns`` other than ``False`` / ``None``
                 (before any request).
             KaguraFeatureNotAvailableError: ``is_public=True`` on a plan
-                without the ``public_contexts`` feature; ``store_turns=True``
-                where the deployment does not store turns or run the
-                user-fact mark (``gate == "deployment"``) or the plan lacks
-                the mark (``gate == "plan"``).
-            KaguraError: ``code == "conflict"`` with ``details["reason"]``:
-                ``store_turns_private_only`` (turning it on in a context that
-                is shared, public, has a resource id or is a connector
-                destination, or in the same call that makes it so),
-                ``store_turns_share_key`` (revoke the share keys first),
-                ``store_turns_mark_off`` (the context's ``user_fact_mark`` is
-                ``off``), ``store_turns_changed`` (the context changed hands
+                without the ``public_contexts`` feature.
+            KaguraError: ``code == "conflict"`` with ``details["reason"]``
+                ``store_turns_changed`` (the context changed hands
                 meanwhile), and from v0.193.0 ``store_turns_on`` /
                 ``stored_turns_remain`` when making a context that stores (or
                 still holds) turns public or giving it a resource id;
-                ``"permission_denied"`` (not the owner, or an agent
+                ``"permission_denied"`` (not allowed, or an agent
                 credential).
         """
-        if store_turns_ack is not None and store_turns is not True:
-            raise ValueError("store_turns_ack is sent only with store_turns=True")
+        if store_turns is not None and store_turns is not False:
+            raise ValueError(STORE_TURNS_WEB_ONLY)
         arguments: dict[str, Any] = {"context_id": context_id}
         if display_name is not None:
             arguments["display_name"] = display_name
@@ -4149,8 +4163,6 @@ class KaguraClient:
             arguments["is_locked"] = is_locked
         if store_turns is not None:
             arguments["store_turns"] = store_turns
-        if store_turns_ack is not None:
-            arguments["store_turns_ack"] = store_turns_ack
         return await self._call_tool_checked("update_context", arguments)
 
     async def setup_resource(
@@ -5122,7 +5134,10 @@ class KaguraClient:
         ``partial_rollback`` raises :class:`KaguraPartialRollbackError`
         (#256). ``version_conflict`` (``update_memory`` with a stale
         ``expected_version``, v0.113.0+) raises
-        :class:`KaguraVersionConflictError` (#302). Every other code raises
+        :class:`KaguraVersionConflictError` (#302). A ``conflict`` with
+        ``reason == "store_turns_off"`` (a ``conversation`` write to a context
+        that does not store turns, v0.195.0+) raises
+        :class:`KaguraStoreTurnsOffError` (#364). Every other code raises
         :class:`KaguraError` — e.g. ``payload_too_large`` (a memory over
         1 MB, v0.108.0+, with ``limit`` / ``actual``).
 
@@ -5166,6 +5181,7 @@ class KaguraClient:
         else:
             err = (
                 version_conflict_error(str(code), text, result)
+                or store_turns_off_error(str(code), text, result)
                 or gate_error(str(code), text, result)
                 or KaguraError(text)
             )

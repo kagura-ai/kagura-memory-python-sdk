@@ -26,6 +26,7 @@ from .exceptions import (
     KaguraResponseError,
     KaguraServiceUnavailableError,
     KaguraStoreTurnsNoticeError,
+    KaguraStoreTurnsOffError,
     KaguraVersionConflictError,
 )
 from .files_client import FilesClient
@@ -343,6 +344,7 @@ __all__ = [
     "KaguraNotFoundError",
     "KaguraVersionConflictError",
     "KaguraStoreTurnsNoticeError",
+    "KaguraStoreTurnsOffError",
     "KaguraResponseError",
     "KaguraQuotaError",
     "KaguraFeatureNotAvailableError",

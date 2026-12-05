@@ -133,6 +133,8 @@ _STALE_PHRASES = [
     "`selector`/`spans`",
     # #357, #360, #361: the SDK is checked against memory-cloud v0.193.0.
     "Checked against memory-cloud up to **v0.191.0**",
+    # #364: memory-cloud v0.195.0 (#3104) refuses turning store_turns on outside the web UI.
+    "`update_context(ctx, store_turns=True)` changes nothing",
 ]
 
 
@@ -395,11 +397,15 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
         ),
         (SearchConfig, ["user_fact_mark", "context_off", "v0.193.0", "#3095"]),
         # #361: stored conversation turns (memory-cloud v0.193.0, #3091).
+        # #364: memory-cloud v0.195.0 (#3104) turns store_turns on from a web session only.
         (
             KaguraClient.update_context,
-            ["store_turns_ack", '"notice"', "notice_version", "unattended", "v0.193.0"],
+            ["store_turns_ack", "web UI", "ValueError", "v0.195.0", "#3104", "permission_denied"],
         ),
-        (KaguraClient.remember, ["store_turns_off", "store_turns_paused", "turns_per_day"]),
+        (
+            KaguraClient.remember,
+            ["store_turns_off", "KaguraStoreTurnsOffError", "store_turns_paused", "turns_per_day"],
+        ),
         (
             KaguraClient.update_memory,
             [
@@ -408,8 +414,11 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
                 "turns_per_day",
                 "turn_memories",
                 "StoreTurnsBlock",
+                "KaguraStoreTurnsOffError",
+                "external_id",
             ],
         ),
+        (KaguraClient.remember_batch, ["store_turns_off", "v0.195.0"]),
         (KaguraClient.bootstrap, ["include_turns", "StoreTurnsBlock", "#3091"]),
         (KaguraClient.changes_since, ["include_turns", "v0.193.0"]),
         (KaguraClient.list_matching, ["include_turns", "validation_error"]),
@@ -417,7 +426,7 @@ def test_no_doc_says_a_non_uuid_is_a_500_without_the_422() -> None:
         (KaguraClient.rollback_session, ["turn_not_private", "turn_pool_full"]),
         (
             MemoryClient.set_store_turns,
-            ["KaguraStoreTurnsNoticeError", "unattended", "reset_turn_retention", "1-365"],
+            ["web UI", "v0.195.0", "can_turn_off", "reset_turn_retention", "1-365"],
         ),
         (StoreTurnsBlock, ["send", "do not send", "v0.193.0"]),
         (KaguraClient.recall, ["user_fact_mark_state"]),

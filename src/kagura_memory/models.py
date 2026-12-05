@@ -373,16 +373,26 @@ class StoreTurns(BaseModel):
             context, so the catch-up can still judge it; ``0`` means such a
             turn is removed at the period. ``None`` from an older server.
         can_change: Whether this caller could turn it on now (read without
-            locks; the ``PUT`` decides again).
+            locks; the ``PUT`` decides again). From memory-cloud v0.195.0
+            (#3104) only a person's web session turns it on, so with an API
+            key or an OAuth access token — every credential this SDK holds —
+            it is ``False``.
         disabled_reason: Why ``can_change`` is ``False``: ``permission``,
-            ``deployment``, ``not_private``, ``share_key``, ``plan`` or
-            ``mark_off`` (the context's ``user_fact_mark`` is ``off``). A
-            plain ``str``.
-        notice: The notice to show a person before turning it on, one
-            paragraph per line. It is for a person to read and agree to:
-            never acknowledge it from unattended code.
-        notice_version: The version to send back as ``ack`` once the person
-            agreed.
+            ``deployment``, ``not_private``, ``share_key``, ``plan``,
+            ``mark_off`` (the context's ``user_fact_mark`` is ``off``) or,
+            from v0.195.0, ``web_session`` (this caller could, but only from
+            a web session: a person turns it on in the context's settings in
+            the web UI). A plain ``str``.
+        can_turn_off: Whether this caller could turn it off (memory-cloud
+            v0.195.0+): always for the person whose private context it is,
+            also as a workspace viewer and while the workspace is over its
+            capacity. ``False`` when absent (an older server).
+        notice: The notice a person reads before turning it on in the web UI,
+            one paragraph per line.
+        notice_version: The notice's version (``"3"`` from memory-cloud
+            v0.195.0, ``"2"`` on v0.194.0). Contexts turned on under an older
+            version stay on. The SDK never sends it back: turning the setting
+            on is for a person in the web UI.
         also_changed: Other settings a ``PUT`` changed —
             ``["user_facts_lane"]`` when turning ``store_turns`` on turned the
             context's user facts lane on.
@@ -405,6 +415,7 @@ class StoreTurns(BaseModel):
     unjudged_hold_days: int | None = None
     can_change: bool = False
     disabled_reason: str | None = None
+    can_turn_off: bool = False
     notice: str | None = None
     notice_version: str | None = None
     also_changed: list[str] = Field(default_factory=list)
@@ -2709,10 +2720,25 @@ class RememberBatchItemResult(BaseModel):
     of a refused stored conversation turn carries ``quota_type``
     (``turn_memories`` / ``turns_per_day``, with ``quota_exceeded``),
     ``store_turns_paused`` and ``gate`` (``feature_not_available``) or
-    ``reason`` (``conflict``) there.
+    ``reason`` (``conflict``) there. From v0.195.0 (#3104) an item of type
+    ``conversation`` for a context that does not store turns is such a
+    ``conflict`` row with ``reason`` ``store_turns_off`` (nothing stored):
+    :attr:`store_turns_off` reads it. In an atomic batch the whole batch is
+    refused and the row is in the error's ``details["results"]``.
     """
 
     model_config = ConfigDict(extra="allow")
+
+    @property
+    def store_turns_off(self) -> bool:
+        """``True`` for a ``conversation`` item refused because the context
+        does not store turns (memory-cloud v0.195.0+): stop sending turns for
+        the session, do not retry."""
+        return (
+            self.status == "error"
+            and self.error == "conflict"
+            and (self.model_extra or {}).get("reason") == "store_turns_off"
+        )
 
     index: int
     status: str

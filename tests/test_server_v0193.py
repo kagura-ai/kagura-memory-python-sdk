@@ -14,12 +14,14 @@ an older server that still carries the keys keeps parsing.
 reads it as ``SearchConfig.user_fact_mark`` (``None`` from an older server).
 
 **#361.** memory-cloud v0.193.0 (memory-cloud#3091) stores conversation turns
-for a context whose ``store_turns`` setting is on: ``update_context(store_turns=,
-store_turns_ack=)`` (the notice is a ``status: "notice"`` reply on MCP and a
-``409`` with ``reason`` ``store_turns_notice_required`` on REST), the
+for a context whose ``store_turns`` setting is on: ``update_context(store_turns=)``,
+the
 ``context.store_turns`` block, ``include_turns`` on the lists, the turn pool's
 quota types, ``store_turns_paused`` and the ``store_turns_off`` lint, and the
-REST setting route wrapped by ``MemoryClient``.
+REST setting route wrapped by ``MemoryClient``. memory-cloud v0.195.0 (#3104)
+turns the setting on only from a web session, so SDK 0.54.0 (#364) dropped
+``store_turns_ack`` / ``ack`` and the turn-on calls: their tests moved to
+``test_server_v0196.py``, and the fixtures here carry notice version ``"3"``.
 """
 
 from __future__ import annotations
@@ -402,14 +404,6 @@ _BLOCK_PAUSED = {
     "retention_days": 14,
 }
 _NOTICE = "Turning this on stores every conversation turn ...\nEach stored turn is sent ..."
-# mcp_server/tools/context.py, update_context(store_turns=true) without the ack.
-_NOTICE_REPLY = {
-    "status": "notice",
-    "notice_version": "1",
-    "notice": _NOTICE,
-    "message": "Nothing changed. Show the notice to the user. When they agree, call "
-    'update_context again with store_turns=true and store_turns_ack="1".',
-}
 # models/schemas.py StoreTurnsResponse.
 _STORE_TURNS = {
     "enabled": False,
@@ -426,7 +420,7 @@ _STORE_TURNS = {
     "can_change": True,
     "disabled_reason": None,
     "notice": _NOTICE,
-    "notice_version": "1",
+    "notice_version": "3",
     "also_changed": [],
 }
 
@@ -439,7 +433,7 @@ def _context_info(**context: Any) -> dict[str, Any]:
     }
 
 
-# --- update_context(store_turns=, store_turns_ack=) ------------------------
+# --- update_context(store_turns=) -----------------------------------------
 
 
 @pytest.mark.asyncio
@@ -452,32 +446,6 @@ async def test_update_context_sends_no_store_turns_by_default() -> None:
 
 
 @pytest.mark.asyncio
-async def test_update_context_returns_the_notice() -> None:
-    """``status: "notice"`` is a reply, not an error: nothing changed, show it."""
-    result, arguments = await _run(_NOTICE_REPLY, lambda c: c.update_context(CTX, store_turns=True))
-    assert arguments == {"context_id": CTX, "store_turns": True}
-    assert result["status"] == "notice"
-    assert (result["notice"], result["notice_version"]) == (_NOTICE, "1")
-
-
-@pytest.mark.asyncio
-async def test_update_context_sends_the_ack_with_store_turns_on() -> None:
-    reply = {
-        "status": "success",
-        "message": "Context 'journal' updated successfully.",
-        "updated_fields": ["store_turns"],
-        "store_turns": _BLOCK_SEND,
-        "also_changed": ["user_facts_lane"],
-        "context_id": CTX,
-    }
-    result, arguments = await _run(
-        reply, lambda c: c.update_context(CTX, store_turns=True, store_turns_ack="1")
-    )
-    assert arguments == {"context_id": CTX, "store_turns": True, "store_turns_ack": "1"}
-    assert result["also_changed"] == ["user_facts_lane"]
-
-
-@pytest.mark.asyncio
 async def test_update_context_turns_store_turns_off() -> None:
     _, arguments = await _run(
         {"status": "success", "updated_fields": ["store_turns"]},
@@ -487,31 +455,9 @@ async def test_update_context_turns_store_turns_off() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("store_turns", [None, False])
-async def test_update_context_refuses_an_ack_without_store_turns_on(
-    store_turns: bool | None,
-) -> None:
-    sent: list[dict[str, Any]] = []
-    client = _wire_client(_NOTICE_REPLY, sent)
-    try:
-        with pytest.raises(ValueError, match="store_turns_ack"):
-            await client.update_context(CTX, store_turns=store_turns, store_turns_ack="1")
-    finally:
-        await client.close()
-    assert sent == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reason",
-    [
-        "store_turns_private_only",
-        "store_turns_share_key",
-        "store_turns_mark_off",
-        "store_turns_changed",
-        "store_turns_on",
-        "stored_turns_remain",
-    ],
+    ["store_turns_changed", "store_turns_on", "stored_turns_remain"],
 )
 async def test_update_context_store_turns_conflicts(reason: str) -> None:
     sent: list[dict[str, Any]] = []
@@ -527,33 +473,11 @@ async def test_update_context_store_turns_conflicts(reason: str) -> None:
     )
     try:
         with pytest.raises(KaguraError) as excinfo:
-            await client.update_context(CTX, store_turns=True, store_turns_ack="1")
+            await client.update_context(CTX, is_public=True)
     finally:
         await client.close()
     assert type(excinfo.value) is KaguraError
     assert (excinfo.value.code, excinfo.value.details["reason"]) == ("conflict", reason)
-
-
-@pytest.mark.asyncio
-async def test_update_context_store_turns_on_a_deployment_without_it() -> None:
-    sent: list[dict[str, Any]] = []
-    client = _wire_client(
-        {
-            "status": "error",
-            "error": "feature_not_available",
-            "message": "This deployment does not store conversation turns.",
-            "feature": "store_turns",
-            "gate": "deployment",
-        },
-        sent,
-    )
-    try:
-        with pytest.raises(KaguraFeatureNotAvailableError) as excinfo:
-            await client.update_context(CTX, store_turns=True, store_turns_ack="1")
-    finally:
-        await client.close()
-    assert (excinfo.value.gate, excinfo.value.feature) == ("deployment", "store_turns")
-    assert excinfo.value.store_turns_paused is None
 
 
 # --- the context.store_turns block -----------------------------------------
@@ -819,7 +743,7 @@ async def test_get_store_turns() -> None:
     assert requests[0].url.path == f"/api/v1/contexts/{CTX}/store-turns"
     assert isinstance(state, StoreTurns)
     assert (state.enabled, state.send, state.reason) == (False, False, "off")
-    assert (state.notice, state.notice_version, state.can_change) == (_NOTICE, "1", True)
+    assert (state.notice, state.notice_version, state.can_change) == (_NOTICE, "3", True)
     assert (state.tombstone_grace_days, state.turn_retention_days) == (7, None)
 
 
@@ -827,8 +751,6 @@ async def test_get_store_turns() -> None:
 @pytest.mark.parametrize(
     ("kwargs", "body"),
     [
-        ({"enabled": True, "ack": "1"}, {"enabled": True, "ack": "1"}),
-        ({"enabled": True}, {"enabled": True}),
         ({"enabled": False}, {"enabled": False}),
         ({"turn_retention_days": 90}, {"turn_retention_days": 90}),
         ({"reset_turn_retention": True}, {"turn_retention_days": None}),
@@ -837,14 +759,13 @@ async def test_get_store_turns() -> None:
             {"enabled": False, "turn_retention_days": 1},
         ),
     ],
-    ids=["on-with-ack", "on-without-ack", "off", "retention", "reset", "off-and-retention"],
+    ids=["off", "retention", "reset", "off-and-retention"],
 )
 async def test_set_store_turns_sends_only_what_is_set(
     kwargs: dict[str, Any], body: dict[str, Any]
 ) -> None:
     requests: list[httpx.Request] = []
-    answer = {**_STORE_TURNS, "enabled": True, "send": True, "reason": None}
-    answer["also_changed"] = ["user_facts_lane"]
+    answer = {**_STORE_TURNS, "enabled": False, "send": False, "reason": "off"}
     client = _memory_client(200, answer, requests)
     try:
         state = await client.set_store_turns(CTX, **kwargs)
@@ -853,7 +774,7 @@ async def test_set_store_turns_sends_only_what_is_set(
     assert requests[0].method == "PUT"
     assert requests[0].url.path == f"/api/v1/contexts/{CTX}/store-turns"
     assert json.loads(requests[0].content) == body
-    assert state.also_changed == ["user_facts_lane"]
+    assert state.also_changed == []
 
 
 @pytest.mark.asyncio
@@ -861,9 +782,7 @@ async def test_set_store_turns_sends_only_what_is_set(
     "kwargs",
     [
         {},
-        {"ack": "1"},
-        {"enabled": False, "ack": "1"},
-        {"enabled": True, "ack": "x" * 17},
+        {"enabled": True},
         {"turn_retention_days": 0},
         {"turn_retention_days": 366},
         {"turn_retention_days": True},
@@ -871,9 +790,7 @@ async def test_set_store_turns_sends_only_what_is_set(
     ],
     ids=[
         "nothing",
-        "ack-alone",
-        "ack-with-off",
-        "ack-too-long",
+        "turn-on",
         "retention-0",
         "retention-366",
         "retention-bool",
@@ -895,25 +812,25 @@ async def test_set_store_turns_refuses_locally(kwargs: dict[str, Any]) -> None:
 
 @pytest.mark.asyncio
 async def test_set_store_turns_notice_is_a_typed_error() -> None:
-    """REST 409 ``store_turns_notice_required`` carries the notice and its version."""
+    """REST 409 ``store_turns_notice_required`` is still typed, whichever call gets it."""
     requests: list[httpx.Request] = []
     body = {
         "error": "RES-002",
         "message": "Show the notice to the user and send its version as ack.",
         "details": {
             "reason": "store_turns_notice_required",
-            "notice_version": "1",
+            "notice_version": "3",
             "notice": _NOTICE,
         },
     }
     client = _memory_client(409, body, requests)
     try:
         with pytest.raises(KaguraStoreTurnsNoticeError) as excinfo:
-            await client.set_store_turns(CTX, enabled=True)
+            await client.set_store_turns(CTX, enabled=False)
     finally:
         await client.close()
     err = excinfo.value
-    assert (err.notice, err.notice_version) == (_NOTICE, "1")
+    assert (err.notice, err.notice_version) == (_NOTICE, "3")
     assert err.code == "RES-002"
     assert err.details["reason"] == "store_turns_notice_required"
     assert not isinstance(err, KaguraConnectionError)
@@ -922,12 +839,7 @@ async def test_set_store_turns_notice_is_a_typed_error() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reason",
-    [
-        "store_turns_private_only",
-        "store_turns_share_key",
-        "store_turns_mark_off",
-        "store_turns_changed",
-    ],
+    ["store_turns_changed", "store_turns_private_only"],
 )
 async def test_set_store_turns_other_conflicts_stay_generic(reason: str) -> None:
     requests: list[httpx.Request] = []
@@ -935,32 +847,11 @@ async def test_set_store_turns_other_conflicts_stay_generic(reason: str) -> None
     client = _memory_client(409, body, requests)
     try:
         with pytest.raises(KaguraConnectionError) as excinfo:
-            await client.set_store_turns(CTX, enabled=True, ack="1")
+            await client.set_store_turns(CTX, enabled=False)
     finally:
         await client.close()
     assert not isinstance(excinfo.value, KaguraStoreTurnsNoticeError)
     assert (excinfo.value.code, excinfo.value.details["reason"]) == ("RES-002", reason)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("gate", ["deployment", "plan"])
-async def test_set_store_turns_feature_refusal(gate: str) -> None:
-    requests: list[httpx.Request] = []
-    body = {
-        "error": "FEAT-001",
-        "message": "Not available.",
-        "details": {
-            "feature": "store_turns" if gate == "deployment" else "user_fact_mark",
-            "gate": gate,
-        },
-    }
-    client = _memory_client(403, body, requests)
-    try:
-        with pytest.raises(KaguraFeatureNotAvailableError) as excinfo:
-            await client.set_store_turns(CTX, enabled=True, ack="1")
-    finally:
-        await client.close()
-    assert excinfo.value.gate == gate
 
 
 @pytest.mark.asyncio

@@ -487,7 +487,7 @@ once per person; `?notices=off` on the MCP URL keeps a headless connection from 
 
 #### Stored conversation turns (server v0.193.0+)
 
-A context's owner can turn on `store_turns`: while it is on, a connected client stores every
+A person can turn on a context's `store_turns` in its settings in the web UI: while it is on, a connected client stores every
 finished conversation turn, the user's message and the reply, unchanged, as a memory of type
 `conversation` (a private context only; each stored turn is also sent to the deployment's judge
 model). The context says whether to send: `bootstrap` and `get_context_info` carry
@@ -505,18 +505,28 @@ async with KaguraClient() as client:
             summary=user_message[:120], content=f"User: {user_message}\n\nAssistant: {answer}",
             type=block.type,
         )
-        # Stop for the session on the lint code store_turns_off, a KaguraFeatureNotAvailableError
-        # whose store_turns_paused is set, or a KaguraQuotaError whose quota_type is
-        # turn_memories or turns_per_day.
+        # Stop for the session on KaguraStoreTurnsOffError (the context does not store turns),
+        # a KaguraFeatureNotAvailableError whose store_turns_paused is set, or a
+        # KaguraQuotaError whose quota_type is turn_memories or turns_per_day.
 ```
 
-Turning the setting on needs a person to read and accept a notice; never do it from unattended
-code. On MCP, `update_context(ctx, store_turns=True)` changes nothing and **returns**
-`{"status": "notice", "notice", "notice_version", "message"}`; once the person agrees, call it
-again with `store_turns_ack=<notice_version>`. Over REST, `MemoryClient.set_store_turns(ctx,
-enabled=True)` raises `KaguraStoreTurnsNoticeError` (`notice`, `notice_version`) and takes
-`ack=`; `MemoryClient.get_store_turns(ctx)` reads the setting, the retention period, the count of
-stored turns and whether the caller could turn it on. The retention period (1-365 days,
+From memory-cloud 0.195.0 a `conversation` write to a context that does not store turns is
+refused: `remember`, `update_memory(external_id=…)` and an edit to that type raise
+`KaguraStoreTurnsOffError` (`code == "conflict"`, `details["reason"] == "store_turns_off"`),
+and a `remember_batch` item is an `error` row whose `store_turns_off` is true. Nothing is stored;
+stop sending turns for the session and do not retry (0.193.0-0.194.x stored such a write with the
+lint code `store_turns_off`).
+
+Turning the setting on is for a person in the web UI, after reading its notice: from
+memory-cloud 0.195.0 an API key, an OAuth access token and MCP are refused, so the SDK does not
+turn it on (`update_context(store_turns=True)` and `set_store_turns(enabled=True)` are a local
+`ValueError` since SDK 0.54.0, which also removed `store_turns_ack` / `ack`). It reads the
+setting and turns it off: `update_context(ctx, store_turns=False)` or
+`MemoryClient.set_store_turns(ctx, enabled=False)`, which the person whose private context it is
+may do whatever their workspace role. `MemoryClient.get_store_turns(ctx)` reads the setting, the
+retention period, the count of stored turns and of those not judged yet (`unjudged_count`,
+0.194.0+), whether the caller could turn it on (`disabled_reason` `web_session` for an SDK
+credential) or off (`can_turn_off`, 0.195.0+). The retention period (1-365 days,
 `turn_retention_days=`, or `reset_turn_retention=True` for the default) is set over REST or in
 the web UI only. Stored turns count in a pool of their own (`UsageInfo.turn_memories`,
 `ContextStats.turn_memories`) and are left out of `list_matching`, `list_memories`,
@@ -1217,9 +1227,10 @@ guardrails (see below).
 What `tools/list` shows: since memory-cloud 0.93.0 a bare `/mcp` URL lists the
 `core` profile, the memory loop (21 tools on 0.141.0), and `--tool-profile full`
 lists every tool (72). `google` and its alias `microsoft` (memory-cloud 0.158.0+) list
-the `core` tools without `describe_tools` and `guide`. The server knows only these four
-(`full`, `core`, `google`, `microsoft`; case-sensitive) and fails `tools/list` for any
-other name, which leaves Claude Code with no Kagura tools. Setup leaves that list to the server and refuses only a blank name or one
+the `core` tools without `describe_tools` and `guide`, and `write` (memory-cloud 0.195.0+)
+only `remember`, `remember_batch`, `update_memory` and `forget`, for an agent that only
+saves memories. The server knows only these five (`full`, `core`, `google`, `microsoft`,
+`write`; case-sensitive) and fails `tools/list` for any other name, which leaves Claude Code with no Kagura tools. Setup leaves that list to the server and refuses only a blank name or one
 starting with `-` (exit 2), which the stored `kagura-mcp` arguments would read as a
 flag. `--add-tools` lists more tools on top of the profile, e.g. `--add-tools
 explore`: `recall`'s `explore_hints` need `explore` listed (memory-cloud 0.135.0
@@ -1521,7 +1532,7 @@ scope the server lists, `memory:admin` and `memory:delete` included.
 | Tool guardrails (load_guardrails, remember/update_memory `tool_trigger=`, get_context_info `guardrails`) | `KaguraClient` / `MemoryClient` | MCP + REST | API Key |
 | Guardrail digest (`AGENTS.md` export block / server-instructions preview) | `MemoryClient` | REST | API Key |
 | Context (create/update/list/delete/get_context_info; list_contexts paged with `cursor` / `limit`, another workspace with `workspace_id`) | `KaguraClient` | MCP | API Key |
-| Stored conversation turns (update_context `store_turns=` / `store_turns_ack=`, the `context.store_turns` block, `include_turns` on the lists; get_store_turns / set_store_turns with the retention period) | `KaguraClient` / `MemoryClient` | MCP + REST | API Key |
+| Stored conversation turns (update_context `store_turns=False`, the `context.store_turns` block, `include_turns` on the lists, `KaguraStoreTurnsOffError`; get_store_turns / set_store_turns to read, turn off and set the retention period) | `KaguraClient` / `MemoryClient` | MCP + REST | API Key |
 | Account workspaces (list_workspaces — role, current, usable) | `KaguraClient` | MCP | API Key |
 | Workspace (get_usage) | `KaguraClient` | MCP | API Key |
 | Workspace operation history (list_operation_history — owner/admin, Pro/Max) | `WorkspaceClient` | REST API | Web session |
