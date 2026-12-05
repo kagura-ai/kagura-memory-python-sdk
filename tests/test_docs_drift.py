@@ -133,6 +133,8 @@ _STALE_PHRASES = [
     "`selector`/`spans`",
     # #357, #360, #361: the SDK is checked against memory-cloud v0.193.0.
     "Checked against memory-cloud up to **v0.191.0**",
+    # #363-#365: the SDK is checked against memory-cloud v0.196.0.
+    "Checked against memory-cloud up to **v0.193.0**",
     # #364: memory-cloud v0.195.0 (#3104) refuses turning store_turns on outside the web UI.
     "`update_context(ctx, store_turns=True)` changes nothing",
 ]
@@ -766,6 +768,44 @@ def test_compat_0_53_section() -> None:
         "turn_not_private",
         "store_turns_off",
         "examples/store_turns.py",
+        "No call was made",
+    ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_54_section() -> None:
+    """#363-#365: the 0.54.0 section names its ceiling (memory-cloud v0.196.0) and floors."""
+    section = _compat_sections()["0.54.0"]
+    assert _ceiling(section) == "0.196.0"
+    floors = _min_line(section)
+    for floor in (
+        "0.194.0 `StoreTurns.unjudged_count` / `unjudged_hold_days`",
+        "`ContextStats.turns_unjudged`",
+        "0.195.0 `KaguraStoreTurnsOffError`",
+        "`RememberBatchItemResult.store_turns_off`",
+        "`StoreTurns.can_turn_off`",
+        "0.196.0 `MemberAPIKey.issued_by_other`",
+        "Removed: `update_context(store_turns_ack=)`",
+        "`MemoryClient.set_store_turns(ack=)`",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    issues = re.findall(r"kagura-memory-python-sdk/issues/(\d+)", section)
+    for issue in ("363", "364", "365"):
+        assert issue in issues, f"the 0.54.0 section does not link SDK #{issue}"
+    for issue in ("3098", "3104", "3107", "3111"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks memory-cloud#{issue}"
+    for term in (
+        "store_turns_off",
+        "web_session",
+        "notice_version",
+        "issued_by_other",
+        "required_plan",
+        "storage_bytes",
+        "kmc_api_key_returned",
+        "eligible_on_grant",
         "No call was made",
     ):
         assert term in section, f"the section lacks {term!r}"
