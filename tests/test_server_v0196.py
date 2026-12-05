@@ -232,6 +232,23 @@ async def test_other_conflicts_stay_plain(reason: str | None) -> None:
         ("RES-002", {"reason": "store_turns_off"}, True),
         ("RES-002", {"reason": "version_conflict"}, False),
         ("validation_error", {"reason": "store_turns_off"}, False),
+        (
+            "batch_failed",
+            {"results": [{"index": 0, "error": "conflict", "reason": "store_turns_off"}]},
+            True,
+        ),
+        (
+            "batch_failed",
+            {"results": [{"index": 0, "error": "conflict", "reason": "store_turns_changed"}]},
+            False,
+        ),
+        ("batch_failed", {"results": "not a list"}, False),
+        ("batch_failed", {}, False),
+        (
+            "batch_refused",
+            {"results": [{"index": 0, "error": "conflict", "reason": "store_turns_off"}]},
+            False,
+        ),
     ],
 )
 def test_store_turns_off_error_reads_both_surfaces(
@@ -278,6 +295,71 @@ async def test_remember_batch_row_says_store_turns_off() -> None:
     result, _ = await _run(reply, lambda c: c.remember_batch(CTX, items))
     assert [row.store_turns_off for row in result.results] == [False, True, False]
     assert result.results[1].model_extra == {"reason": "store_turns_off"}
+
+
+def _batch_failed(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The envelope batch.py answers when no item was written, atomic or not."""
+    failed = sum(1 for row in rows if row["status"] == "error")
+    return {
+        "status": "error",
+        "error": "batch_failed",
+        "message": "No item was written; see results.",
+        "results": rows,
+        "count": len(rows),
+        "succeeded": 0,
+        "candidates": 0,
+        "failed": failed,
+        "skipped": len(rows) - failed,
+    }
+
+
+_OFF_ROW = {
+    "status": "error",
+    "error": "conflict",
+    "message": _OFF_MESSAGE,
+    "reason": "store_turns_off",
+}
+
+
+@pytest.mark.asyncio
+async def test_remember_batch_of_turns_only_raises_store_turns_off() -> None:
+    """A non-atomic batch whose every turn is refused is ``batch_failed`` on the wire."""
+    rows = [{"index": 0, **_OFF_ROW}, {"index": 1, **_OFF_ROW}]
+    items = [
+        {"summary": "User asked about X", "content": "x", "type": "conversation"},
+        {"summary": "User asked about Y", "content": "y", "type": "conversation"},
+    ]
+    with pytest.raises(KaguraStoreTurnsOffError) as excinfo:
+        await _run(_batch_failed(rows), lambda c: c.remember_batch(CTX, items))
+    assert excinfo.value.code == "batch_failed"
+    assert excinfo.value.details["results"] == rows
+    assert excinfo.value.details["succeeded"] == 0
+
+
+@pytest.mark.asyncio
+async def test_remember_atomic_batch_with_a_refused_turn_raises_store_turns_off() -> None:
+    rows = [
+        {"index": 0, "status": "skipped", "message": "batch rolled back: item 1 failed"},
+        {"index": 1, **_OFF_ROW},
+    ]
+    items = [
+        {"summary": "A fact about X", "content": "x", "type": "fact"},
+        {"summary": "User asked about X", "content": "x", "type": "conversation"},
+    ]
+    with pytest.raises(KaguraStoreTurnsOffError) as excinfo:
+        await _run(_batch_failed(rows), lambda c: c.remember_batch(CTX, items, atomic=True))
+    assert excinfo.value.code == "batch_failed"
+    assert excinfo.value.details["results"][1]["reason"] == "store_turns_off"
+
+
+@pytest.mark.asyncio
+async def test_remember_batch_failed_without_store_turns_off_stays_plain() -> None:
+    rows = [{"index": 0, "status": "error", "error": "invalid_argument", "message": "Bad."}]
+    items = [{"summary": "A fact about X", "content": "x", "type": "fact"}]
+    with pytest.raises(KaguraError) as excinfo:
+        await _run(_batch_failed(rows), lambda c: c.remember_batch(CTX, items))
+    assert type(excinfo.value) is KaguraError
+    assert excinfo.value.code == "batch_failed"
 
 
 def test_batch_row_without_a_reason_is_not_store_turns_off() -> None:
@@ -380,12 +462,12 @@ async def test_set_store_turns_refuses_turning_it_on_and_ack() -> None:
 
 @pytest.mark.asyncio
 async def test_set_store_turns_web_session_refusal_passes_through() -> None:
-    """Should a caller reach the PUT anyway, the 403 stays the server's AUTH-101."""
+    """A 403 from the PUT stays the server's AUTH-101 (REST strips its details)."""
     requests: list[httpx.Request] = []
     body = {
         "error": "AUTH-101",
         "message": "store_turns is turned on in the context's settings in the web UI ...",
-        "details": {"reason": "store_turns_web_session"},
+        "details": {},
     }
     client = _memory_client(403, body, requests)
     try:

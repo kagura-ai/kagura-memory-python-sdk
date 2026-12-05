@@ -310,11 +310,14 @@ class KaguraStoreTurnsOffError(KaguraError):
     lint code ``store_turns_off``; that lint no longer exists. A
     ``remember_batch`` item refused this way is an ``error`` row instead
     (:attr:`RememberBatchItemResult.store_turns_off
-    <kagura_memory.models.RememberBatchItemResult.store_turns_off>`).
+    <kagura_memory.models.RememberBatchItemResult.store_turns_off>`) when
+    another item was written. When none was (an atomic batch, or every item
+    refused), the batch raises this error with ``code == "batch_failed"`` and
+    the rows in ``details["results"]``.
 
     A subclass of :class:`KaguraError`, so ``except KaguraError`` and a check
-    of ``code == "conflict"`` keep catching it. ``code`` and ``details`` keep
-    what the server sent.
+    of ``code == "conflict"`` (``"batch_failed"`` for a batch) keep catching
+    it. ``code`` and ``details`` keep what the server sent.
     """
 
 

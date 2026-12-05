@@ -616,12 +616,31 @@ def store_turns_off_error(
     caller's generic mapping. The caller keeps the server's ``code`` and
     fields on the error (:func:`annotate_server_error`).
 
+    ``remember_batch`` answers ``batch_failed`` when no item was written,
+    atomic or not, with the per-item rows in ``results``: when one of them is
+    a ``conflict`` row with ``reason == "store_turns_off"``, the batch is
+    typed the same way (``code`` stays ``batch_failed``).
+
     Returns:
         :class:`KaguraStoreTurnsOffError`, or ``None``.
     """
     if code in ("conflict", "RES-002") and fields.get("reason") == STORE_TURNS_OFF:
         return KaguraStoreTurnsOffError(message)
+    if code == "batch_failed" and _has_store_turns_off_row(fields.get("results")):
+        return KaguraStoreTurnsOffError(message)
     return None
+
+
+def _has_store_turns_off_row(rows: Any) -> bool:
+    """Whether a ``remember_batch`` ``results`` list holds a ``store_turns_off`` row."""
+    if not isinstance(rows, list):
+        return False
+    return any(
+        isinstance(row, Mapping)
+        and row.get("error") == "conflict"
+        and row.get("reason") == STORE_TURNS_OFF
+        for row in rows
+    )
 
 
 # ``details.reason`` of the REST ``409 RES-002`` that asks for the notice's

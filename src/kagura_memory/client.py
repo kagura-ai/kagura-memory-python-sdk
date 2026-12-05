@@ -3680,8 +3680,10 @@ class KaguraClient:
             conflict's ``reason`` (the row's ``model_extra``). From v0.195.0
             (#3104) an item for a context that does not store turns is a
             ``conflict`` row with ``reason`` ``store_turns_off``
-            (:attr:`~kagura_memory.models.RememberBatchItemResult.store_turns_off`);
-            v0.193.0-v0.194.x stored it with that lint code instead.
+            (:attr:`~kagura_memory.models.RememberBatchItemResult.store_turns_off`)
+            when another item was written; when none was, the batch raises
+            :class:`KaguraStoreTurnsOffError` (below). v0.193.0-v0.194.x
+            stored it with that lint code instead.
 
         Raises:
             ValueError: ``items`` is empty or holds more than 50 items, an
@@ -3699,6 +3701,12 @@ class KaguraClient:
                 fit).
             KaguraCapacityLockedError: The workspace is over its Free
                 capacity.
+            KaguraStoreTurnsOffError: Nothing was written
+                (``code == "batch_failed"``) and one of the rows in
+                ``details["results"]`` is a ``conversation`` item refused
+                because the context does not store turns (memory-cloud
+                v0.195.0+): stop sending turns for the session. This also
+                holds for a non-atomic batch whose every item was refused.
             KaguraError: Nothing was written. ``code == "batch_failed"``
                 (every item failed) or ``"batch_refused"`` (an atomic batch
                 with an invalid item) carries the per-item rows in
@@ -4109,9 +4117,11 @@ class KaguraClient:
             store_turns: ``False`` turns off storing whole conversation
                 turns in this context (memory-cloud v0.193.0+, #3091); turning
                 it off deletes nothing. From v0.195.0 (#3104) it works for the
-                context owner or a workspace owner/admin, and for the person
-                whose private context it is whatever their workspace role,
-                also while the workspace is over its capacity; an agent
+                context owner or a workspace owner/admin, and, when it is the
+                only field sent, for the person whose private context it is
+                whatever their workspace role, also while the workspace is
+                over its capacity (sent with another owner-only field, the
+                owner check and the capacity policy apply); an agent
                 credential is refused (``permission_denied``). Turning it on
                 is not possible here: only a person's web session turns it on,
                 after reading its notice in the context's settings in the web

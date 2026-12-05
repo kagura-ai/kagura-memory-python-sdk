@@ -2735,8 +2735,12 @@ class RememberBatchItemResult(BaseModel):
     ``reason`` (``conflict``) there. From v0.195.0 (#3104) an item of type
     ``conversation`` for a context that does not store turns is such a
     ``conflict`` row with ``reason`` ``store_turns_off`` (nothing stored):
-    :attr:`store_turns_off` reads it. In an atomic batch the whole batch is
-    refused and the row is in the error's ``details["results"]``.
+    :attr:`store_turns_off` reads it. When no item of the batch was written
+    (an atomic batch, or a non-atomic one whose every item was refused) the
+    server answers ``batch_failed``: no rows are parsed, and
+    :meth:`~kagura_memory.client.KaguraClient.remember_batch` raises
+    :class:`~kagura_memory.exceptions.KaguraStoreTurnsOffError` with the rows
+    in its ``details["results"]``.
     """
 
     model_config = ConfigDict(extra="allow")

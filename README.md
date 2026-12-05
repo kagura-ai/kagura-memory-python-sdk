@@ -513,7 +513,9 @@ async with KaguraClient() as client:
 From memory-cloud 0.195.0 a `conversation` write to a context that does not store turns is
 refused: `remember`, `update_memory(external_id=…)` and an edit to that type raise
 `KaguraStoreTurnsOffError` (`code == "conflict"`, `details["reason"] == "store_turns_off"`),
-and a `remember_batch` item is an `error` row whose `store_turns_off` is true. Nothing is stored;
+and a `remember_batch` item is an `error` row whose `store_turns_off` is true (when no item of the batch
+was written, atomic or not, the batch raises `KaguraStoreTurnsOffError` with `code == "batch_failed"`
+and the rows in `details["results"]`). Nothing is stored;
 stop sending turns for the session and do not retry (0.193.0-0.194.x stored such a write with the
 lint code `store_turns_off`).
 
