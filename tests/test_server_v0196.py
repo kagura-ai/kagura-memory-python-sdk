@@ -18,6 +18,13 @@ and refuses ``True`` locally, and keeps reading and turning it off.
 ``StoreTurns`` gains ``can_turn_off`` and the ``disabled_reason`` value
 ``web_session``; the notice is version ``"3"``. The ``write`` tool profile
 (memory-cloud#3107) is documented; the SDK passes profile names through.
+
+**#365.** memory-cloud v0.196.0: member key listings and the mint response
+carry ``issued_by_other`` (``MemberAPIKey``); ``required_plan`` of a quota
+refusal can be ``null`` in more cases, which the SDK keeps as ``None`` and
+never fills in; a plan storage limit of ``0`` is refused as an ordinary
+storage quota with ``limit == 0``. The regenerate routes, the connector key
+rotation and the admin plan API are not wrapped by the SDK.
 """
 
 from __future__ import annotations
@@ -32,13 +39,17 @@ from kagura_memory import (
     ContextInfo,
     KaguraClient,
     KaguraError,
+    KaguraQuotaError,
     KaguraStoreTurnsNoticeError,
     KaguraStoreTurnsOffError,
+    MemberAPIKey,
     MemoryClient,
     RememberBatchItemResult,
     StoreTurns,
+    WorkspaceClient,
 )
-from kagura_memory._http import normalize_tool_profile, store_turns_off_error
+from kagura_memory._http import gate_error, normalize_tool_profile, store_turns_off_error
+from kagura_memory.cli import _cli_error_message
 
 CTX = "11111111-2222-3333-4444-555555555555"
 
@@ -394,3 +405,113 @@ def test_no_sdk_signature_takes_an_ack() -> None:
 
     assert "store_turns_ack" not in inspect.signature(KaguraClient.update_context).parameters
     assert "ack" not in inspect.signature(MemoryClient.set_store_turns).parameters
+
+
+# ===========================================================================
+# #365: credentials, upgrade hint, storage (memory-cloud v0.196.0)
+# ===========================================================================
+
+WS = "99999999-8888-7777-6666-555555555555"
+
+# models/schemas.py MemberAPIKeyResponse at v0.196.0.
+_KEY = {
+    "id": "akey_0123456789abcdef",
+    "name": "ci-bot",
+    "key_prefix": "kagura_abcdef123",
+    "plaintext_key": None,
+    "is_visible": False,
+    "visibility_expires_at": None,
+    "created_at": "2026-12-05T00:00:00Z",
+    "last_used_at": None,
+    "revoked_at": None,
+    "expires_at": "2027-03-05T00:00:00Z",
+    "bound_context_id": None,
+    "default_context_id": None,
+    "default_context_name": None,
+    "agent_id": None,
+    "connector_id": None,
+    "issued_by_other": True,
+}
+
+
+def _workspace_client(handler: Any) -> WorkspaceClient:
+    client = WorkspaceClient(api_key="kagura_test")
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return client
+
+
+@pytest.mark.asyncio
+async def test_list_member_keys_reads_issued_by_other() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        own = {**_KEY, "id": "akey_fedcba9876543210", "issued_by_other": False}
+        return httpx.Response(200, json={"api_keys": [_KEY, own], "target_user_role": "member"})
+
+    async with _workspace_client(handler) as c:
+        keys = await c.list_member_keys(WS, "google_2")
+    assert [k.issued_by_other for k in keys] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_mint_member_key_reads_issued_by_other() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={**_KEY, "plaintext_key": "kagura_once"})
+
+    async with _workspace_client(handler) as c:
+        key = await c.mint_member_key(WS, "google_2", "ci-bot", 90)
+    assert (key.plaintext_key, key.issued_by_other) == ("kagura_once", True)
+
+
+def test_issued_by_other_defaults_to_false_on_an_older_server() -> None:
+    older = {k: v for k, v in _KEY.items() if k != "issued_by_other"}
+    assert MemberAPIKey.model_validate(older).issued_by_other is False
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"quota_type": "memories", "gate": "quota", "limit": 50000, "current": 50000},
+        {
+            "quota_type": "memories",
+            "gate": "quota",
+            "limit": 50000,
+            "current": 50000,
+            "required_plan": None,
+            "required_plan_display": None,
+            "current_plan": "promax",
+        },
+    ],
+    ids=["absent", "explicit-null"],
+)
+def test_a_null_required_plan_stays_none(fields: dict[str, Any]) -> None:
+    err = gate_error("quota_exceeded", "Memory limit reached.", fields)
+    assert isinstance(err, KaguraQuotaError)
+    assert (err.required_plan, err.required_plan_display) == (None, None)
+    assert "Required plan" not in _cli_error_message(err)
+
+
+def test_a_named_required_plan_is_passed_through() -> None:
+    fields = {
+        "quota_type": "contexts",
+        "gate": "quota",
+        "required_plan": "pro",
+        "required_plan_display": "Pro",
+    }
+    err = gate_error("quota_exceeded", "Context limit reached.", fields)
+    assert isinstance(err, KaguraQuotaError)
+    assert "Required plan: Pro (pro)" in _cli_error_message(err)
+
+
+@pytest.mark.parametrize("gate", ["quota", None])
+def test_a_storage_limit_of_zero_is_a_quota_error_with_limit_zero(gate: str | None) -> None:
+    details: dict[str, Any] = {
+        "quota_type": "storage_bytes",
+        "limit": 0,
+        "current": 0,
+        "requested": 1024,
+    }
+    if gate is not None:
+        details["gate"] = gate
+    err = gate_error("QUOTA-001", "Storage limit reached.", details)
+    assert isinstance(err, KaguraQuotaError)
+    assert (err.quota_type, err.limit, err.current) == ("storage_bytes", 0, 0)
+    assert err.details["requested"] == 1024

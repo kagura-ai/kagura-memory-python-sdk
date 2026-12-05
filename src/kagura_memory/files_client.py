@@ -374,7 +374,11 @@ class FilesClient(KaguraRestClient):
             KaguraIntegrityError: If object storage rejected the body sha256
                 binding.
             KaguraAuthError, KaguraNotFoundError, KaguraQuotaError,
-            KaguraConnectionError: see class docstring.
+            KaguraConnectionError: see class docstring. From memory-cloud
+                v0.196.0 a plan whose storage limit is ``0`` has no file
+                storage: every upload is refused before anything is
+                reserved, as a ``KaguraQuotaError`` with ``quota_type ==
+                "storage_bytes"`` and ``limit == 0``.
         """
         log = normalize_logger(logger)
         reserved_file_id: str | None = None

@@ -407,7 +407,13 @@ class KaguraQuotaError(KaguraError):
         gate: ``"quota"`` on server v0.75.0+, else ``None``.
         feature: The feature the cap belongs to, when it belongs to one.
         required_plan: Plan key of the lowest tier that raises the cap, or
-            ``None`` when no tier does.
+            ``None`` when no tier does. From memory-cloud v0.196.0 (#3111)
+            it is the first plan above the workspace's whose base plus the
+            bonus the workspace holds covers the request (the count in use
+            plus what was asked for), so it can name a lower plan than
+            before, and ``None`` means no plan holds the request (also on
+            the top plan). Do not derive a plan client-side when it is
+            ``None``.
         required_plan_display: Display label of ``required_plan``, e.g.
             ``"L"``.
         current_plan: The workspace's plan key.
