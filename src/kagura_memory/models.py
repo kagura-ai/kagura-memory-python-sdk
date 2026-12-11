@@ -1,5 +1,6 @@
 """Pydantic models for Kagura Memory SDK."""
 
+import math
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal, TypeVar
@@ -50,7 +51,8 @@ class ServerFeatures(BaseModel):
     reported": a server older than a flag omits it. Flags newer than this SDK
     are kept, not dropped — read them from ``model_extra``. The typed flags are
     the ones memory-cloud v0.141.0 sends plus ``user_fact_mark_require_plan``
-    (v0.190.0), less ``llm_selector_require_plan``, which memory-cloud v0.192.0
+    (v0.190.0) and ``user_fact_mark`` / ``store_turns`` / ``content_chunks``
+    (v0.200.0), less ``llm_selector_require_plan``, which memory-cloud v0.192.0
     removed (#357, memory-cloud #3077): an older server's flag lands in
     ``model_extra``.
     """
@@ -82,6 +84,18 @@ class ServerFeatures(BaseModel):
     # v0.190.0+; off by default): only workspaces whose plan has
     # ``user_fact_mark`` are judged. Nothing is refused for a plan without it.
     user_fact_mark_require_plan: bool = False
+    # The user-fact mark runs on this deployment (USER_FACT_MARK_MODE=llm on
+    # the Qdrant store; memory-cloud #3147, v0.200.0+). With
+    # ``user_fact_mark_require_plan`` it still runs only for plans that have it.
+    user_fact_mark: bool = False
+    # This deployment can store conversation turns at all: STORE_TURNS_ENABLED,
+    # the turn retention job and the user-fact mark (#3147, v0.200.0+). A
+    # context still stores them only once a person turns ``store_turns`` on.
+    store_turns: bool = False
+    # The vector store keeps content chunk vectors (Qdrant; the embedded
+    # LanceDB store does not; #3147, v0.200.0+). Whether a plan may turn them
+    # on is ``content_chunks_require_plan``.
+    content_chunks: bool = False
 
 
 class ServerInfo(BaseModel):
@@ -174,8 +188,13 @@ class UsageInfo(BaseModel):
     ``turn_memories`` (memory-cloud v0.193.0+, #3091) is the workspace's pool
     of stored conversation turns — live turns against ``turn_memory_limit``,
     a pool of its own that never counts against ``memories``. The server
-    sends it only where the deployment stores turns or the workspace holds
-    some; ``None`` otherwise and from an older server.
+    sends it only where the deployment stores turns for the workspace's plan
+    or the workspace holds some; ``None`` otherwise and from an older server.
+    From memory-cloud v0.200.0 (#3147) "stores turns for the plan" means the
+    deployment's switch, the turn retention job and the user-fact mark all
+    run (:attr:`ServerFeatures.store_turns`), and, where the mark is a plan
+    feature (:attr:`ServerFeatures.user_fact_mark_require_plan`), the
+    workspace's plan has it; before, the switch and the retention job alone.
     """
 
     plan: str
@@ -3140,6 +3159,97 @@ _MAX_CHARS_MAX = 100_000
 # recall's ``full``: how many top results carry content (memory-cloud
 # RECALL_MAX_FULL, recall's own ``k`` limit).
 _RECALL_FULL_MAX = 100
+# recall's per-request hybrid weights must sum to 1 within float rounding
+# (memory-cloud WEIGHT_SUM_TOLERANCE, #3149).
+_HYBRID_WEIGHT_SUM_TOLERANCE = 1e-6
+
+
+def _validate_hybrid_weights(
+    semantic_weight: object, bm25_weight: object, search_mode: object
+) -> None:
+    """Reject per-request hybrid weights the server would refuse (memory-cloud #3149).
+
+    The rule memory-cloud applies on every recall/search surface: both or
+    neither, each a number from 0 to 1 (``bool``, NaN and infinity are not
+    numbers here), the two summing to 1 within 1e-6, and ``search_mode``
+    omitted (``None`` or empty) or ``"hybrid"``.
+
+    Args:
+        semantic_weight: The caller's ``semantic_weight`` (``None``: not set).
+        bm25_weight: The caller's ``bm25_weight`` (``None``: not set).
+        search_mode: The call's ``search_mode``; ``None`` or ``""`` counts as
+            hybrid, as the SDK then leaves it off the wire.
+
+    Raises:
+        ValueError: A half pair, a value that is not a number from 0 to 1, a
+            pair not summing to 1, or a pair with a non-hybrid search mode.
+    """
+    if semantic_weight is None and bm25_weight is None:
+        return
+    if semantic_weight is None or bm25_weight is None:
+        raise ValueError("semantic_weight and bm25_weight go together: pass both or neither")
+    for name, value in (("semantic_weight", semantic_weight), ("bm25_weight", bm25_weight)):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+            or not 0.0 <= value <= 1.0
+        ):
+            raise ValueError(f"{name} must be a number from 0 to 1, got {value!r}")
+    total = semantic_weight + bm25_weight  # type: ignore[operator]
+    if abs(total - 1.0) > _HYBRID_WEIGHT_SUM_TOLERANCE:
+        raise ValueError(
+            f"semantic_weight and bm25_weight must sum to 1, got {semantic_weight} + "
+            f"{bm25_weight} = {total}"
+        )
+    if search_mode and search_mode != "hybrid":
+        raise ValueError(
+            f"semantic_weight and bm25_weight need search_mode 'hybrid', got {search_mode!r}"
+        )
+
+
+class RecallHybridWeights(BaseModel):
+    """The ``hybrid_weights`` block of a ``recall`` reply (memory-cloud v0.200.0+, #3149).
+
+    Present only when the request carried ``semantic_weight`` /
+    ``bm25_weight``: the weights this one search ran with and the fusion
+    they ran (``"weighted"``), whatever the context's stored weights and
+    ``fusion``. The context's search config is not changed. When the
+    semantic side failed the reply still carries it, next to ``degraded:
+    True`` (the results are then keyword-only).
+
+    ``recall`` returns the reply as a dict, so read the block with
+    :meth:`from_recall`. Keys a newer server adds are kept in
+    ``model_extra``.
+
+    Attributes:
+        semantic_weight: The semantic leg's weight, 0-1.
+        bm25_weight: The keyword (BM25) leg's weight, 0-1.
+        fusion: The fusion the search ran; ``"weighted"`` from v0.200.0. A
+            plain ``str``, so a value a newer server adds still parses.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    semantic_weight: float
+    bm25_weight: float
+    fusion: str = "weighted"
+
+    @classmethod
+    def from_recall(cls, reply: Any) -> "RecallHybridWeights | None":
+        """Read ``hybrid_weights`` from a :meth:`KaguraClient.recall` reply.
+
+        Args:
+            reply: The dict ``recall`` returned.
+
+        Returns:
+            The block, or ``None`` when the reply has none: the request
+            carried no weights, the server predates v0.200.0, or the block
+            is not readable (read fail-open, never raising).
+        """
+        if not isinstance(reply, dict):
+            return None
+        return _validate_or_none(cls, reply.get("hybrid_weights"))
 
 
 def _validate_int_range(name: str, value: object, lo: int, hi: int | None = None) -> None:

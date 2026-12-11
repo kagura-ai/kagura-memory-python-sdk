@@ -114,6 +114,7 @@ from .models import (
     PlanHeadroom,
     PlanHeadroomNotice,
     RecallDateSource,
+    RecallHybridWeights,
     RecallOrder,
     RecallVerbosity,
     RememberBatchItemResult,
@@ -215,6 +216,7 @@ __all__ = [
     "SeriesBucket",
     # Recall result shape (#298, server v0.108.0+)
     "RecallDateSource",
+    "RecallHybridWeights",
     "RecallOrder",
     "RecallVerbosity",
     # remember(dedupe=...) (#302, server v0.93.0+)

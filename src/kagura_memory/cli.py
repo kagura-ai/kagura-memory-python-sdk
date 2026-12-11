@@ -71,6 +71,7 @@ from .models import (
     RecallVerbosity,
     ResourceEventRequest,
     UserFactMark,
+    _validate_hybrid_weights,
 )
 from .resource_client import ResourceClient
 from .setup_claude import run_setup_claude
@@ -717,7 +718,32 @@ def _refused_shape_args(err: KaguraError, shape: dict[str, Any]) -> list[str]:
         "with date and date_source, superseded rows included (server v0.182.0+)."
     ),
 )
-def recall(query, context_id, k, rerank, trusted_only, verbosity, full, max_chars, order):
+@click.option(
+    "--semantic-weight",
+    type=click.FloatRange(0.0, 1.0),
+    help=(
+        "Hybrid weight of the semantic leg for this call only, with --bm25-weight; "
+        "the two sum to 1 (server v0.200.0+). The context's search config is unchanged."
+    ),
+)
+@click.option(
+    "--bm25-weight",
+    type=click.FloatRange(0.0, 1.0),
+    help="Hybrid weight of the keyword (BM25) leg for this call only; see --semantic-weight.",
+)
+def recall(
+    query,
+    context_id,
+    k,
+    rerank,
+    trusted_only,
+    verbosity,
+    full,
+    max_chars,
+    order,
+    semantic_weight,
+    bm25_weight,
+):
     """
     Search memories directly (without AI analysis).
 
@@ -735,6 +761,11 @@ def recall(query, context_id, k, rerank, trusted_only, verbosity, full, max_char
     error. When the context's user facts lane ran, the reply's user_facts
     (rows apart from the results) are also listed on stderr after the JSON.
 
+    --semantic-weight and --bm25-weight go together and sum to 1: this
+    search alone fuses its semantic and keyword legs with these weights
+    (memory-cloud 0.200.0+); the reply then carries hybrid_weights. Like
+    --order they are sent only when given and never retried without.
+
     \b
     Examples:
       kagura recall "FastAPI dependency injection"
@@ -745,11 +776,20 @@ def recall(query, context_id, k, rerank, trusted_only, verbosity, full, max_char
       kagura recall "deploy runbook" --full 1 --max-chars 40000
       kagura recall "release notes" --full 0
       kagura recall "where the team meets" --order date
+      kagura recall "ABC-1234 waterproof" --semantic-weight 0.4 --bm25-weight 0.6
     """
+    try:
+        _validate_hybrid_weights(semantic_weight, bm25_weight, None)
+    except ValueError as e:
+        raise click.UsageError(f"--semantic-weight/--bm25-weight: {e}") from e
     filters = {"trust_tier": "trusted"} if trusted_only else None
     shape: dict[str, Any] = {"verbosity": verbosity, "full": full, "max_chars": max_chars}
     # #3004: only when given, so a default call is the request it was before.
     extra: dict[str, Any] = {"order": order} if order is not None else {}
+    if semantic_weight is not None:
+        # #3149: the same rule — only when given.
+        extra["semantic_weight"] = semantic_weight
+        extra["bm25_weight"] = bm25_weight
 
     async def op(client: KaguraClient, ctx: str) -> dict[str, Any]:
         async def call(shape_args: dict[str, Any]) -> dict[str, Any]:
@@ -770,6 +810,8 @@ def recall(query, context_id, k, rerank, trusted_only, verbosity, full, max_char
             # --full, and below 0.108.0 its --verbosity too. One retry.
             dropped = _refused_shape_args(e, shape)
             if not dropped:
+                if semantic_weight is not None and _refuses_hybrid_weights(e):
+                    click.echo(_HYBRID_WEIGHTS_NOTE, err=True)
                 raise
         flags = [f"--{name.replace('_', '-')}" for name in dropped]
         needs = ", ".join(
@@ -785,12 +827,31 @@ def recall(query, context_id, k, rerank, trusted_only, verbosity, full, max_char
             return await call({**shape, **dict.fromkeys(dropped)})
         except KaguraError as e:
             # The note named only shape flags; a second refusal with --order
-            # still sent may be about it.
-            if order is not None and getattr(e, "code", None) == "invalid_argument":
-                click.echo("note: --order needs memory-cloud 0.182.0+.", err=True)
+            # or the weights still sent may be about them.
+            if getattr(e, "code", None) == "invalid_argument":
+                if order is not None:
+                    click.echo("note: --order needs memory-cloud 0.182.0+.", err=True)
+                if semantic_weight is not None:
+                    click.echo(_HYBRID_WEIGHTS_NOTE, err=True)
             raise
 
     _run_client_command(op, context_id, footer=_user_facts_footer)
+
+
+_HYBRID_WEIGHTS_NOTE = "note: --semantic-weight/--bm25-weight need memory-cloud 0.200.0+."
+
+
+def _refuses_hybrid_weights(err: KaguraError) -> bool:
+    """Whether ``err`` is a server refusing the weights as unknown (#3149).
+
+    A server from 0.82.0 before 0.200.0 answers ``invalid_argument`` and
+    lists them in ``unknown_arguments``. A refusal without that list may be
+    about anything, so it does not count.
+    """
+    if getattr(err, "code", None) != "invalid_argument":
+        return False
+    listed = _unknown_arguments(err)
+    return listed is not None and not {"semantic_weight", "bm25_weight"}.isdisjoint(listed)
 
 
 def _user_facts_footer(result: dict[str, Any]) -> str | None:

@@ -163,7 +163,7 @@ The ingest provider uses litellm's `ollama_chat/` route (system messages preserv
 For programmatic control without LLM:
 
 ```python
-from kagura_memory import KaguraClient
+from kagura_memory import KaguraClient, RecallHybridWeights
 
 async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     await client.remember(context_id="dev", summary="OAuth2 pattern", content="Use Authlib...")
@@ -253,6 +253,16 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
                                    order="date", k=10)
     for hit in timeline["results"]:
         print(hit.get("date"), hit.get("date_source"), hit["summary"])
+
+    # Per-call hybrid weights (memory-cloud v0.200.0+): this one search fuses its
+    # semantic and keyword legs with these weights (the "weighted" fusion), whatever
+    # the context's stored weights and fusion; nothing is written. Both or neither,
+    # each 0-1, summing to 1, search_mode omitted or "hybrid" (checked locally,
+    # ValueError). Sent only when set; the reply then carries hybrid_weights, read
+    # typed with RecallHybridWeights.from_recall (None when absent).
+    exact = await client.recall(context_id="dev", query="ABC-1234 waterproof",
+                                semantic_weight=0.4, bm25_weight=0.6)
+    print(RecallHybridWeights.from_recall(exact))
 
     # User facts lane (memory-cloud v0.184.0+, off by default): a context editor turns
     # it on, and a recall of that context then also returns up to two memories about
@@ -873,15 +883,15 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 ## SDK ↔ memory-cloud Compatibility
 
-`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.54.0 is checked against memory-cloud up to **0.196.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
+`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.55.0 is checked against memory-cloud up to **0.200.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
+| [0.55.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0550) | 0.200.0 | `recall(semantic_weight=, bm25_weight=)`, `kagura recall --semantic-weight/--bm25-weight` and `RecallHybridWeights` for the reply's `hybrid_weights`; `ServerFeatures.user_fact_mark` / `store_turns` / `content_chunks`; `turn_memories` of `get_usage` follows the plan where the user-fact mark is plan-gated (0.200.0) |
 | [0.54.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0540) | 0.196.0 | `StoreTurns.unjudged_count` / `unjudged_hold_days`, `ContextStats.turns_unjudged` (0.194.0); `KaguraStoreTurnsOffError` for a `conversation` write where turns are not stored, `RememberBatchItemResult.store_turns_off`, `StoreTurns.can_turn_off` (0.195.0); `MemberAPIKey.issued_by_other` (0.196.0). Removed: `update_context(store_turns_ack=)`, `set_store_turns(ack=)` and turning `store_turns` on (a person does it in the web UI from memory-cloud 0.195.0) |
 | [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | Stored conversation turns: `update_context(store_turns=, store_turns_ack=)`, `MemoryClient.get_store_turns` / `set_store_turns`, the `context.store_turns` block, `include_turns`, the turn pool; `update_search_config(user_fact_mark=)` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
 | [0.52.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0520) | 0.191.0 | `llm_selector_enabled` and `--[no-]llm-selector` deprecated (no effect from 0.191.0; sent only when given); `SearchConfig.user_fact_mark_state` and `ServerFeatures.user_fact_mark_require_plan` (0.190.0); user facts may be of any type while the user-fact mark runs (0.189.0); `RollbackSummary`, `IndexerStatusResponse` and `SleepReport` keep their newer fields |
 | [0.51.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0510) | 0.184.0 | The user facts lane: `update_search_config(user_facts_lane=)`, `SearchConfig.user_facts_lane` and `kagura context search-config --user-facts-lane`; `recall` passes the reply's `user_facts` rows through and `kagura recall` lists them on stderr (0.184.0) |
-| [0.50.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0500) | 0.182.0 | `recall(order="date")` and `kagura recall --order`: the same results oldest first, each row with `date` and `date_source` (0.182.0) |
 
 Every release back to 0.13.x, with each surface's floor, how the SDK reads a server version, and the full notes: **[docs/compatibility.md](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md)**.
 
@@ -1019,6 +1029,7 @@ kagura recall "project context" --trusted-only     # exclude connector-ingested 
 kagura recall "project context" --verbosity full   # uncut summaries + tags; compact is the server default (v0.108.0+)
 kagura recall "deploy runbook" --full 1 --max-chars 40000   # content on the top hit only (v0.114.0+); reply budget (v0.82.0+)
 kagura recall "which day the team meets" --order date   # oldest first, each hit dated (v0.182.0+)
+kagura recall "ABC-1234 waterproof" --semantic-weight 0.4 --bm25-weight 0.6   # this call's hybrid weights (v0.200.0+)
 # With the context's user facts lane on (v0.184.0+), the JSON carries user_facts after
 # results and stderr lists them ("user facts (N, not in results):").
 # A server that refuses one of --verbosity/--full/--max-chars (invalid_argument) gets one

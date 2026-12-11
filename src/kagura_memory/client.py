@@ -101,6 +101,7 @@ from .models import (
     _binding_scope_payload,
     _bootstrap_payload,
     _details_with_tool_trigger,
+    _validate_hybrid_weights,
     _validate_int_range,
     _validate_max_chars,
     _validate_or_none,
@@ -1028,6 +1029,8 @@ class KaguraClient:
         full: int | None = None,
         max_chars: int | None = None,
         order: RecallOrder | None = None,
+        semantic_weight: float | None = None,
+        bm25_weight: float | None = None,
     ) -> dict[str, Any]:
         """
         Call recall MCP tool.
@@ -1157,6 +1160,22 @@ class KaguraClient:
                 ``max_chars`` still follow relevance rank. A server from
                 v0.82.0 that predates it refuses it (``KaguraError``,
                 ``invalid_argument``); an older one ignores it.
+            semantic_weight: Hybrid weight of the semantic leg for this call
+                only (memory-cloud v0.200.0+, #3149), with ``bm25_weight``.
+                Both or neither, each 0-1, the two summing to 1 (within
+                1e-6), and ``search_mode`` omitted or ``"hybrid"``; checked
+                locally. The search then fuses its two legs with the
+                ``weighted`` fusion and these weights, whatever the context's
+                stored weights and ``fusion`` (reranking, when on, still runs
+                after it). Nothing is written: the context's search config
+                (see :meth:`update_search_config`) is unchanged, and a
+                context whose config a sync feed locks accepts them. ``None``
+                (the default) for both leaves them off the wire, so the reply
+                is the one served before. A server from v0.82.0 that predates
+                them refuses them (``KaguraError``, ``invalid_argument``); an
+                older one ignores them.
+            bm25_weight: Hybrid weight of the keyword (BM25) leg for this
+                call only; see ``semantic_weight``.
 
         Returns:
             API response with ``confidence`` first — ``{level, top_score,
@@ -1184,6 +1203,13 @@ class KaguraClient:
             - ``order`` (v0.182.0+, #3004): ``"date"`` when the rows are
               oldest first (``order="date"``); per result, ``date`` and
               ``date_source`` then. All three are absent otherwise.
+            - ``hybrid_weights`` (v0.200.0+, #3149): ``{semantic_weight,
+              bm25_weight, fusion: "weighted"}``, the weights and fusion this
+              search ran, only when ``semantic_weight`` / ``bm25_weight``
+              were passed; still there next to ``degraded``. Read it typed
+              with :meth:`RecallHybridWeights.from_recall
+              <kagura_memory.models.RecallHybridWeights.from_recall>`
+              (``None`` when absent, as from an older server).
             - ``user_facts`` (v0.184.0+, #3014): only on a context with the
               user facts lane on (``user_facts_lane``, see
               :meth:`update_search_config`) — up to two memories about the
@@ -1248,9 +1274,12 @@ class KaguraClient:
                 ``context_ids`` has fewer than 2 or more than 20 IDs; if
                 ``search_mode`` is not one of "hybrid"/"semantic"/"keyword";
                 if ``verbosity`` is not ``"compact"`` / ``"full"``; if
-                ``order`` is not ``"relevance"`` / ``"date"``; or if
+                ``order`` is not ``"relevance"`` / ``"date"``; if
                 ``full`` (0-100) or ``max_chars`` (10,000-100,000) is not an
-                ``int`` in range. Checked before any request.
+                ``int`` in range; or if ``semantic_weight`` / ``bm25_weight``
+                is a half pair, not a number from 0 to 1, does not sum to 1
+                or comes with a non-hybrid ``search_mode``. Checked before
+                any request.
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
@@ -1277,6 +1306,11 @@ class KaguraClient:
             if search_mode not in ("hybrid", "semantic", "keyword"):
                 raise ValueError(f"Invalid search_mode: {search_mode!r}")
             arguments["search_mode"] = search_mode
+        # #3149: this call's own hybrid weights, only when set.
+        _validate_hybrid_weights(semantic_weight, bm25_weight, search_mode)
+        if semantic_weight is not None:
+            arguments["semantic_weight"] = semantic_weight
+            arguments["bm25_weight"] = bm25_weight
         if include_explore_hints:
             arguments["include_explore_hints"] = True
         if include_superseded:
@@ -4103,16 +4137,21 @@ class KaguraClient:
                 lowercase letters, digits, ``_`` and ``-``, unique on the
                 server (a slug another workspace's context uses conflicts
                 too; the message says so since memory-cloud v0.129.0, #2284).
-                Changing it revokes the active tokens the caller minted for
-                the old slug; tokens other owners minted stay active.
+                Changing or clearing it revokes every active token of the old
+                slug, whoever minted it (memory-cloud v0.197.0, #3128; before,
+                only the caller's tokens), unless another live context still
+                holds that slug; a slug a connector's resource of the
+                workspace uses is refused like one another context holds.
             is_public: Updated public visibility (required for resource tokens).
                 Making a context public is plan-gated (``plan_required``).
                 Since memory-cloud v0.68.0 (#1551) the gate is the plan's
                 ``public_contexts`` feature (XL only by default); earlier
                 servers gated it on plans with shared contexts. A context
-                that is already public keeps serving. Making one private is
-                refused with ``cannot_make_private`` while it has a
-                ``resource_id``.
+                that is already public keeps serving. Since memory-cloud
+                v0.197.0 (#3128) making one private (``False``) also clears
+                its ``resource_id`` and revokes every token of that ID, as
+                the REST update does; earlier servers refused it over MCP
+                with ``cannot_make_private`` while it had a ``resource_id``.
             is_locked: Lock/unlock context. Locked contexts cannot be deleted.
             store_turns: ``False`` turns off storing whole conversation
                 turns in this context (memory-cloud v0.193.0+, #3091); turning
@@ -4517,8 +4556,13 @@ class KaguraClient:
         rows of this workspace, the figure the memory quota and the capacity
         lock read; the quota gate counted across workspaces before. From
         v0.193.0 (#3091) stored conversation turns count in a pool of their
-        own, ``turn_memories`` (sent where the deployment stores turns or the
-        workspace holds some), and not in ``memories``.
+        own, ``turn_memories``, and not in ``memories``. ``turn_memories`` is
+        present where the deployment stores turns for the workspace's plan or
+        the workspace holds some; from v0.200.0 (#3147) storing turns means
+        the deployment's switch, the turn retention job and the user-fact
+        mark, and the plan where the mark is plan-gated
+        (``features.store_turns`` / ``user_fact_mark_require_plan`` of
+        :meth:`get_server_info`). See :class:`~kagura_memory.models.UsageInfo`.
 
         Returns:
             UsageInfo with plan, memories, contexts, members, and MCP call limits.
