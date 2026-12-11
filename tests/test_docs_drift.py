@@ -137,6 +137,11 @@ _STALE_PHRASES = [
     "Checked against memory-cloud up to **v0.193.0**",
     # #364: memory-cloud v0.195.0 (#3104) refuses turning store_turns on outside the web UI.
     "`update_context(ctx, store_turns=True)` changes nothing",
+    # #370: the SDK is checked against memory-cloud v0.202.0.
+    "Checked against memory-cloud up to **v0.200.0**",
+    # #370: memory-cloud v0.202.0 (#3155) takes recall's max_chars from 2,000.
+    "`--max-chars N` (10000-100000",
+    "verbosity must be 'compact' or 'full'",
 ]
 
 
@@ -808,6 +813,26 @@ def test_compat_0_54_section() -> None:
         "eligible_on_grant",
         "No call was made",
     ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_56_section() -> None:
+    """#370: the 0.56.0 section names its ceiling (memory-cloud v0.202.0) and floors."""
+    section = _compat_sections()["0.56.0"]
+    assert _ceiling(section) == "0.202.0"
+    floors = _min_line(section)
+    for floor in (
+        '0.202.0 `recall(verbosity="minimal")`',
+        "`recall(max_chars=)` under 10,000",
+        "`kagura recall --verbosity minimal`",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    assert "kagura-memory-python-sdk/issues/370" in section
+    assert "memory-cloud/issues/3155)" in section
+    for term in ("2,000", "validation_error", "related_tags", "No call was made"):
         assert term in section, f"the section lacks {term!r}"
     assert "**How this was checked.**" in section
     assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section

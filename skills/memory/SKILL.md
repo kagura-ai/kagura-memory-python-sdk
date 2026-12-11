@@ -38,6 +38,7 @@ kagura recall "project context" --trusted-only             # reads that steer yo
 kagura recall "latency-sensitive lookup" --no-rerank
 kagura recall "deploy decisions" --verbosity full          # uncut summaries + tags
 kagura recall "deploy runbook" --full 1                    # content on the top hit only
+kagura recall "deploy runbook" --verbosity minimal --max-chars 2000   # smallest reply (server v0.202.0+)
 kagura recall "which day the team meets" --order date     # date order, oldest first (server v0.182.0+)
 kagura recall "ABC-1234 waterproof" --semantic-weight 0.4 --bm25-weight 0.6   # this call's hybrid weights, sum 1 (server v0.200.0+)
 
@@ -106,13 +107,17 @@ Search options:
 - `--verbosity full` returns each hit's uncut summary, `tags`,
   `context_summary` and `scope`. Without it (memory-cloud 0.108.0+) hits are
   compact: a 160-character summary head (`summary_cut: true` when cut), no
-  tags.
+  tags. `--verbosity minimal` (memory-cloud 0.202.0+) is compact without
+  `score`, `importance` and timestamps, and its reply has no context fields,
+  `related_tags` or `hint` (`confidence` is its `level` only).
 - `--full N` puts `content` (up to 1,500 characters) on the top N hits;
   `--full 0` returns summaries only. Without it the server's default applies
   (3 unless the deployment changes it; memory-cloud 0.114.0+). The
   SessionStart hook passes `--verbosity full --full 0`: uncut summaries with
   tags, no content.
-- `--max-chars N` (10000-100000, default 20000) bounds the whole reply.
+- `--max-chars N` (2000-100000, default 20000) bounds the whole reply; under
+  10000 needs memory-cloud 0.202.0+ and `--verbosity compact` or `minimal`
+  (`--verbosity full` needs 10000).
 - A server that predates one of these three flags refuses it and names it;
   `kagura recall` then retries once without the ones named and prints a
   `note:` on stderr (0.108.0–0.113.x keep `--verbosity full`).

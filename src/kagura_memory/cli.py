@@ -60,6 +60,7 @@ from .models import (
     _MAX_CHARS_MAX,
     _MAX_CHARS_MIN,
     _RECALL_FULL_MAX,
+    _RECALL_MIN_CHARS,
     BootstrapFormat,
     DedupeMode,
     FileObject,
@@ -635,6 +636,10 @@ def remember(
 # From 0.82.0 the server refuses an argument it does not declare
 # (invalid_argument) and lists it in the envelope's ``unknown_arguments``.
 _RECALL_SHAPE_FLOORS = {"verbosity": "0.108.0", "full": "0.114.0", "max_chars": "0.82.0"}
+# memory-cloud#3155: --verbosity minimal and recall's --max-chars under 10000.
+# The argument is declared from the floors above, so an older server refuses
+# the value (validation_error), never the name; never retried.
+_RECALL_SMALL_FLOOR = "0.202.0"
 
 
 def _unknown_arguments(err: BaseException) -> list[str] | None:
@@ -694,7 +699,9 @@ def _refused_shape_args(err: KaguraError, shape: dict[str, Any]) -> list[str]:
     type=click.Choice(get_args(RecallVerbosity)),
     help=(
         "Result detail (server v0.108.0+). compact, the server default: 160-character "
-        "summaries without tags; full: uncut summaries, tags, context_summary and scope."
+        "summaries without tags; full: uncut summaries, tags, context_summary and scope; "
+        "minimal (server v0.202.0+): compact without score, importance, timestamps and "
+        "the context fields."
     ),
 )
 @click.option(
@@ -707,8 +714,11 @@ def _refused_shape_args(err: KaguraError, shape: dict[str, Any]) -> list[str]:
 )
 @click.option(
     "--max-chars",
-    type=click.IntRange(_MAX_CHARS_MIN, _MAX_CHARS_MAX),
-    help="Response budget in characters, 10000-100000 (server v0.82.0+; default 20000).",
+    type=click.IntRange(_RECALL_MIN_CHARS, _MAX_CHARS_MAX),
+    help=(
+        "Response budget in characters, 2000-100000 (server v0.82.0+; default 20000). "
+        "Below 10000 needs server v0.202.0+ and --verbosity compact or minimal."
+    ),
 )
 @click.option(
     "--order",
@@ -761,6 +771,12 @@ def recall(
     error. When the context's user facts lane ran, the reply's user_facts
     (rows apart from the results) are also listed on stderr after the JSON.
 
+    --verbosity minimal and a --max-chars below 10000 need memory-cloud
+    0.202.0+; --verbosity full needs --max-chars of at least 10000. Without
+    --verbosity a small budget is sent as given (a deployment whose default
+    is full refuses it). An older server's refusal is never retried; stderr
+    names the floor.
+
     --semantic-weight and --bm25-weight go together and sum to 1: this
     search alone fuses its semantic and keyword legs with these weights
     (memory-cloud 0.200.0+); the reply then carries hybrid_weights. Like
@@ -774,6 +790,7 @@ def recall(
       kagura recall "latency-sensitive lookup" --no-rerank
       kagura recall "project context" --trusted-only --verbosity full
       kagura recall "deploy runbook" --full 1 --max-chars 40000
+      kagura recall "deploy runbook" --verbosity minimal --max-chars 2000
       kagura recall "release notes" --full 0
       kagura recall "where the team meets" --order date
       kagura recall "ABC-1234 waterproof" --semantic-weight 0.4 --bm25-weight 0.6
@@ -782,6 +799,14 @@ def recall(
         _validate_hybrid_weights(semantic_weight, bm25_weight, None)
     except ValueError as e:
         raise click.UsageError(f"--semantic-weight/--bm25-weight: {e}") from e
+    if verbosity == "full" and max_chars is not None and max_chars < _MAX_CHARS_MIN:
+        raise click.UsageError(
+            f"--verbosity full needs --max-chars of at least {_MAX_CHARS_MIN}; "
+            "pass --verbosity compact or minimal under it"
+        )
+    floors = dict(_RECALL_SHAPE_FLOORS)
+    if verbosity == "minimal":
+        floors["verbosity"] = _RECALL_SMALL_FLOOR
     filters = {"trust_tier": "trusted"} if trusted_only else None
     shape: dict[str, Any] = {"verbosity": verbosity, "full": full, "max_chars": max_chars}
     # #3004: only when given, so a default call is the request it was before.
@@ -812,10 +837,11 @@ def recall(
             if not dropped:
                 if semantic_weight is not None and _refuses_hybrid_weights(e):
                     click.echo(_HYBRID_WEIGHTS_NOTE, err=True)
+                _echo_small_recall_notes(e, verbosity, max_chars)
                 raise
         flags = [f"--{name.replace('_', '-')}" for name in dropped]
         needs = ", ".join(
-            f"{flag} needs memory-cloud {_RECALL_SHAPE_FLOORS[name]}+"
+            f"{flag} needs memory-cloud {floors[name]}+"
             for flag, name in zip(flags, dropped, strict=True)
         )
         click.echo(
@@ -833,12 +859,39 @@ def recall(
                     click.echo("note: --order needs memory-cloud 0.182.0+.", err=True)
                 if semantic_weight is not None:
                     click.echo(_HYBRID_WEIGHTS_NOTE, err=True)
+            retried = {**shape, **dict.fromkeys(dropped)}
+            _echo_small_recall_notes(e, retried["verbosity"], retried["max_chars"])
             raise
 
     _run_client_command(op, context_id, footer=_user_facts_footer)
 
 
 _HYBRID_WEIGHTS_NOTE = "note: --semantic-weight/--bm25-weight need memory-cloud 0.200.0+."
+
+
+def _echo_small_recall_notes(
+    err: KaguraError, verbosity: str | None, max_chars: int | None
+) -> None:
+    """Name memory-cloud#3155's floor on stderr after a ``validation_error`` (0.202.0).
+
+    A server from 0.108.0 before 0.202.0 refuses ``--verbosity minimal``, and
+    one from 0.82.0 a ``--max-chars`` under 10000, with ``validation_error``
+    (the argument is declared, its value is not accepted). Only that code
+    counts, and only for the flags the refused call sent.
+    """
+    if getattr(err, "code", None) != "validation_error":
+        return
+    if verbosity == "minimal":
+        click.echo(
+            f"note: --verbosity minimal needs memory-cloud {_RECALL_SMALL_FLOOR}+.", err=True
+        )
+    if max_chars is not None and max_chars < _MAX_CHARS_MIN:
+        click.echo(
+            f"note: --max-chars under {_MAX_CHARS_MIN} needs memory-cloud "
+            f"{_RECALL_SMALL_FLOOR}+, and --verbosity compact or minimal where the "
+            "server's default verbosity is full.",
+            err=True,
+        )
 
 
 def _refuses_hybrid_weights(err: KaguraError) -> bool:

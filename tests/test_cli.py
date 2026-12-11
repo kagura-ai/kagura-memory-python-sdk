@@ -220,7 +220,7 @@ def test_recall_shape_flags(mock_client_cls, mock_config, flags, expected):
         ("--verbosity", "verbose"),
         ("--full", "-1"),
         ("--full", "101"),
-        ("--max-chars", "9999"),
+        ("--max-chars", "1999"),  # recall's own floor (#3155)
         ("--max-chars", "100001"),
     ],
 )

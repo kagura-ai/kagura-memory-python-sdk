@@ -3114,11 +3114,16 @@ class SessionRollbackResult(_ContextEcho):
 # ---------------------------------------------------------------------------
 
 
-RecallVerbosity = Literal["compact", "full"]
+RecallVerbosity = Literal["compact", "minimal", "full"]
 """Valid ``recall`` ``verbosity`` values (memory-cloud v0.108.0+, #2002; request side only).
 
 ``"compact"`` is the server default; ``"full"`` adds ``tags``,
-``context_summary``, ``scope``, ``version`` and the uncut ``summary``."""
+``context_summary``, ``scope``, ``version`` and the uncut ``summary``.
+``"minimal"`` (memory-cloud v0.202.0+, #3155) is compact without
+``score``, ``importance``, ``created_at`` and ``updated_at`` per row, and
+without the ``context_*`` fields, ``related_tags`` and ``hint`` on the
+reply (``confidence`` is ``{level}`` only, ``user_facts`` rows carry no
+content)."""
 
 RecallOrder = Literal["relevance", "date"]
 """Valid ``recall`` ``order`` values (memory-cloud v0.182.0+, #3004; request side).
@@ -3156,6 +3161,9 @@ the lane returns ``fact`` memories only. Request side; the stored value
 
 _MAX_CHARS_MIN = 10_000
 _MAX_CHARS_MAX = 100_000
+# recall's own max_chars floor (memory-cloud RECALL_MIN_MAX_CHARS, v0.202.0+,
+# #3155); verbosity="full" still needs the shared 10,000 floor.
+_RECALL_MIN_CHARS = 2_000
 # recall's ``full``: how many top results carry content (memory-cloud
 # RECALL_MAX_FULL, recall's own ``k`` limit).
 _RECALL_FULL_MAX = 100
@@ -3279,10 +3287,12 @@ def _validate_int_range(name: str, value: object, lo: int, hi: int | None = None
 def _validate_max_chars(max_chars: object) -> None:
     """Reject a response budget the server would refuse (memory-cloud #1743).
 
-    ``recall``, ``load_pinned``, ``load_guardrails``, ``get_agent_bootstrap``
-    (MCP, and the REST bootstrap) and ``get_state`` in list mode take
-    ``max_chars`` — characters of the reply, not tokens — as an integer in
-    [10,000, 100,000].
+    ``load_pinned``, ``load_guardrails``, ``get_agent_bootstrap`` (MCP, and
+    the REST bootstrap), ``get_state`` in list mode, ``changes_since``,
+    ``list_matching`` and ``list_revisions`` take ``max_chars`` — characters
+    of the reply, not tokens — as an integer in [10,000, 100,000].
+    ``recall`` (from 2,000, :data:`_RECALL_MIN_CHARS`) and ``bootstrap``
+    (:data:`_BOOTSTRAP_MIN_CHARS`) check their own floors.
 
     Raises:
         ValueError: If ``max_chars`` is not an ``int`` in that range.
