@@ -4137,16 +4137,21 @@ class KaguraClient:
                 lowercase letters, digits, ``_`` and ``-``, unique on the
                 server (a slug another workspace's context uses conflicts
                 too; the message says so since memory-cloud v0.129.0, #2284).
-                Changing it revokes the active tokens the caller minted for
-                the old slug; tokens other owners minted stay active.
+                Changing or clearing it revokes every active token of the old
+                slug, whoever minted it (memory-cloud v0.197.0, #3128; before,
+                only the caller's tokens), unless another live context still
+                holds that slug; a slug a connector's resource of the
+                workspace uses is refused like one another context holds.
             is_public: Updated public visibility (required for resource tokens).
                 Making a context public is plan-gated (``plan_required``).
                 Since memory-cloud v0.68.0 (#1551) the gate is the plan's
                 ``public_contexts`` feature (XL only by default); earlier
                 servers gated it on plans with shared contexts. A context
-                that is already public keeps serving. Making one private is
-                refused with ``cannot_make_private`` while it has a
-                ``resource_id``.
+                that is already public keeps serving. Since memory-cloud
+                v0.197.0 (#3128) making one private (``False``) also clears
+                its ``resource_id`` and revokes every token of that ID, as
+                the REST update does; earlier servers refused it over MCP
+                with ``cannot_make_private`` while it had a ``resource_id``.
             is_locked: Lock/unlock context. Locked contexts cannot be deleted.
             store_turns: ``False`` turns off storing whole conversation
                 turns in this context (memory-cloud v0.193.0+, #3091); turning

@@ -284,6 +284,15 @@ def test_cli_recall_no_weights_note_for_another_refusal():
     assert "0.200.0" not in result.stderr
 
 
+def test_cli_recall_no_weights_note_for_another_error_code():
+    """Only ``invalid_argument`` counts, even when the weights are listed."""
+    err = _refusal(["semantic_weight", "bm25_weight"])
+    err.code = "permission_denied"
+    result, _ = _recall_cli([err], "--semantic-weight", "0.4", "--bm25-weight", "0.6")
+    assert result.exit_code == 1
+    assert "0.200.0" not in result.stderr
+
+
 def test_cli_recall_weights_note_after_a_second_refusal():
     """A refusal listing nothing drops the shape flags; the retry still sends the weights."""
     result, mock_client = _recall_cli(
