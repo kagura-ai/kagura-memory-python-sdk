@@ -194,7 +194,7 @@ async def test_recall_sends_verbosity_full_and_max_chars_when_set(verbosity, ful
         ({"full": True}, "full"),  # bool is not an int here, as on the server
         ({"full": 1.0}, "full"),
         ({"full": "3"}, "full"),
-        ({"max_chars": 9_999}, "max_chars"),
+        ({"max_chars": 1_999}, "max_chars"),  # recall's own floor (#3155)
         ({"max_chars": 100_001}, "max_chars"),
         ({"max_chars": True}, "max_chars"),
         ({"max_chars": "20000"}, "max_chars"),

@@ -53,6 +53,7 @@ from .models import (
     _MAX_CHARS_MIN,
     _OBSERVED_DATE,
     _RECALL_FULL_MAX,
+    _RECALL_MIN_CHARS,
     AccountWorkspaceList,
     Agent,
     AgentBinding,
@@ -1112,19 +1113,28 @@ class KaguraClient:
                 ``None`` (the default) and ``False`` leave it off the wire,
                 except that ``False`` is sent with ``order`` set, since
                 ``order="date"`` includes superseded rows unless told not to.
-            verbosity: Result detail, ``"compact"`` or ``"full"``
-                (memory-cloud v0.108.0+, #2002). ``None`` (the default) omits
-                the argument, so the deployment default applies — compact
-                unless ``MCP_RECALL_DEFAULT_VERBOSITY`` says otherwise. A
-                compact hit is ``memory_id``, the first 160 characters of
-                ``summary`` (``summary_cut: True`` when it was shortened),
-                ``type``, ``importance``, ``score``, ``created_at``
-                (v0.110.0+), ``updated_at``, and the content keys below.
-                ``"full"`` adds ``context_summary``, ``scope``, ``tags``,
-                ``version`` (v0.113.0+) and the uncut ``summary``. Both shapes
-                carry ``observed_at`` (v0.127.0+), ``superseded_by``,
-                ``contradicts``, ``supersede_candidate`` and ``folded`` when
-                set.
+            verbosity: Result detail, ``"compact"``, ``"minimal"`` or
+                ``"full"`` (memory-cloud v0.108.0+, #2002; ``"minimal"``
+                v0.202.0+, #3155). ``None`` (the default) omits the argument,
+                so the deployment default applies — compact unless
+                ``MCP_RECALL_DEFAULT_VERBOSITY`` says otherwise (``compact``
+                or ``full``, never ``minimal``). A compact hit is
+                ``memory_id``, the first 160 characters of ``summary``
+                (``summary_cut: True`` when it was shortened), ``type``,
+                ``importance``, ``score``, ``created_at`` (v0.110.0+),
+                ``updated_at``, and the content keys below. ``"full"`` adds
+                ``context_summary``, ``scope``, ``tags``, ``version``
+                (v0.113.0+) and the uncut ``summary``. ``"minimal"``, for a
+                tight budget, is the compact hit without ``score``,
+                ``importance``, ``created_at`` and ``updated_at``; its reply
+                keeps ``confidence`` as ``{level}`` only and has no
+                ``context_*`` fields, ``related_tags`` or ``hint``, and its
+                ``user_facts`` rows carry no content — read every key with
+                ``.get()``. Every shape carries ``observed_at`` (v0.127.0+),
+                ``superseded_by``, ``contradicts``, ``supersede_candidate``
+                and ``folded`` when set. A server from v0.108.0 before
+                v0.202.0 refuses ``"minimal"`` (``KaguraError``,
+                ``validation_error``).
             full: How many of the top results carry ``content``, 0-100
                 (memory-cloud v0.114.0+, #2124). Each carries up to 1,500
                 characters; a longer one adds ``content_truncated: True`` and
@@ -1138,13 +1148,22 @@ class KaguraClient:
                 row eligible. Never more than ``k``; lowered to fit
                 ``max_chars``.
             max_chars: Response budget in characters, not tokens,
-                10,000-100,000 (server default 20,000; memory-cloud v0.82.0+,
-                #1743). Over budget the server takes ``content`` off the
-                lowest-ranked rows first (``full_applied`` then counts the rows
-                that kept it), then ``context_summary`` off every row
+                2,000-100,000 (server default 20,000; memory-cloud v0.82.0+,
+                #1743). Under 10,000 needs memory-cloud v0.202.0+ (#3155; an
+                older server refuses it, ``KaguraError``,
+                ``validation_error``) and a verbosity other than ``"full"``:
+                an explicit ``verbosity="full"`` under 10,000 is refused
+                here, and where the deployment's default is ``full`` the
+                server refuses an omitted one. Every other ``max_chars`` of
+                this client keeps 10,000-100,000. Over budget the server
+                takes ``content`` off the lowest-ranked rows first
+                (``full_applied`` then counts the rows that kept it), then
+                ``context_summary`` off every row
                 (``context_summary_omitted: True``), then drops the
                 lowest-ranked rows (``truncated: True``; ``count`` is the rows
-                returned).
+                returned). From v0.202.0, when not one row fits, it leaves out
+                ``related_tags``, ``hint``, ``explore_hints`` and
+                ``user_facts``, in that order, and keeps the top row.
             order: ``"relevance"`` or ``"date"`` (memory-cloud v0.182.0+,
                 #3004). ``None`` (the default) omits the argument, so the
                 reply is the relevance-ranked one served before. ``"date"``
@@ -1183,8 +1202,11 @@ class KaguraClient:
             ``level`` (``high`` / ``moderate`` / ``low`` / ``none``) says
             whether the hits are worth reading — then ``status``,
             ``results`` (ranked hits in the ``verbosity`` shape), ``count``
-            and the context fields. The optional keys below are absent when
-            they do not apply, so read them with ``.get()``:
+            and the context fields. A ``verbosity="minimal"`` reply
+            (v0.202.0+) has ``confidence`` as ``{level}`` only and no
+            context fields, ``related_tags`` or ``hint``. The optional keys
+            below are absent when they do not apply, so read them with
+            ``.get()``:
 
             - ``related_tags`` (``[{tag, count}]``): omitted when empty
               since memory-cloud v0.93.0 (#1851).
@@ -1273,13 +1295,14 @@ class KaguraClient:
                 ``context_id`` nor ``context_ids`` is provided; if
                 ``context_ids`` has fewer than 2 or more than 20 IDs; if
                 ``search_mode`` is not one of "hybrid"/"semantic"/"keyword";
-                if ``verbosity`` is not ``"compact"`` / ``"full"``; if
-                ``order`` is not ``"relevance"`` / ``"date"``; if
-                ``full`` (0-100) or ``max_chars`` (10,000-100,000) is not an
-                ``int`` in range; or if ``semantic_weight`` / ``bm25_weight``
-                is a half pair, not a number from 0 to 1, does not sum to 1
-                or comes with a non-hybrid ``search_mode``. Checked before
-                any request.
+                if ``verbosity`` is not ``"compact"`` / ``"minimal"`` /
+                ``"full"``; if ``order`` is not ``"relevance"`` / ``"date"``;
+                if ``full`` (0-100) or ``max_chars`` (2,000-100,000) is not
+                an ``int`` in range, or ``verbosity="full"`` comes with
+                ``max_chars`` under 10,000; or if ``semantic_weight`` /
+                ``bm25_weight`` is a half pair, not a number from 0 to 1,
+                does not sum to 1 or comes with a non-hybrid
+                ``search_mode``. Checked before any request.
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
@@ -1324,13 +1347,22 @@ class KaguraClient:
             arguments["order"] = order
         if verbosity is not None:
             if verbosity not in get_args(RecallVerbosity):
-                raise ValueError(f"verbosity must be 'compact' or 'full', got {verbosity!r}")
+                raise ValueError(
+                    f"verbosity must be 'compact', 'minimal' or 'full', got {verbosity!r}"
+                )
             arguments["verbosity"] = verbosity
         if full is not None:
             _validate_int_range("full", full, 0, _RECALL_FULL_MAX)
             arguments["full"] = full
         if max_chars is not None:
-            _validate_max_chars(max_chars)
+            # #3155: recall's own floor (2,000); an explicit "full" keeps 10,000.
+            # An omitted verbosity is the deployment's to judge.
+            _validate_int_range("max_chars", max_chars, _RECALL_MIN_CHARS, _MAX_CHARS_MAX)
+            if verbosity == "full" and max_chars < _MAX_CHARS_MIN:
+                raise ValueError(
+                    f'verbosity="full" needs max_chars of at least {_MAX_CHARS_MIN}; '
+                    'pass verbosity="compact" or "minimal" under it, or raise max_chars'
+                )
             arguments["max_chars"] = max_chars
         return await self._call_tool_checked("recall", arguments)
 
