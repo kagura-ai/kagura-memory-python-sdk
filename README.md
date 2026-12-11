@@ -185,14 +185,24 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     # verbosity="full" adds tags, context_summary, scope, version and the uncut summary.
     # Since v0.114.0 the top `full` hits also carry content (up to 1,500 chars each;
     # the deployment default is 3, full=0 means summaries only), and max_chars
-    # (10,000-100,000, default 20,000; v0.82.0+) bounds the whole reply. All three are
-    # keyword-only and sent only when set; a server from 0.82.0 that predates one refuses it
-    # (KaguraError, invalid_argument) and the library does not retry: `kagura recall` does.
+    # (10,000-100,000, default 20,000; v0.82.0+; from 2,000 on v0.202.0+, below) bounds
+    # the whole reply. All three are keyword-only and sent only when set; a server from
+    # 0.82.0 that predates one refuses it (KaguraError, invalid_argument) and the library
+    # does not retry: `kagura recall` does.
     detailed = await client.recall(context_id="dev", query="OAuth2", verbosity="full", full=0)
     for hit in detailed["results"]:
         print(hit["summary"], hit.get("tags", []))  # empty tags are omitted, not []
     top = await client.recall(context_id="dev", query="deploy runbook", full=1, max_chars=40_000)
     # top["results"][0]["content"]; with content_truncated, reference() has the whole memory
+
+    # The smallest reply (memory-cloud v0.202.0+): verbosity="minimal" rows have no score,
+    # importance or timestamps, and the reply no context fields, related_tags or hint
+    # (confidence is {level} only). recall's max_chars goes down to 2,000 (every other
+    # call keeps 10,000); verbosity="full" under 10,000 is a ValueError. An older server
+    # refuses both (KaguraError, validation_error).
+    tight = await client.recall(context_id="dev", query="deploy", verbosity="minimal",
+                                max_chars=2_000)
+    print(tight["confidence"]["level"], [hit["summary"] for hit in tight["results"]])
 
     # explore_hints follow the MCP URL's tool list (v0.135.0+): add ?add_tools=explore
     # or ?profile=full to mcp_url, or the reply carries explore_hints_omitted instead.
@@ -883,15 +893,15 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 ## SDK ↔ memory-cloud Compatibility
 
-`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.55.0 is checked against memory-cloud up to **0.200.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
+`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.56.0 is checked against memory-cloud up to **0.202.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
+| [0.56.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0560) | 0.202.0 | `recall(verbosity="minimal")` and `kagura recall --verbosity minimal`: rows without score, importance and timestamps, a reply without the context fields, `related_tags` and `hint`; `recall`'s `max_chars` from 2,000 (every other call keeps 10,000), `verbosity="full"` under 10,000 refused locally (0.202.0) |
 | [0.55.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0550) | 0.200.0 | `recall(semantic_weight=, bm25_weight=)`, `kagura recall --semantic-weight/--bm25-weight` and `RecallHybridWeights` for the reply's `hybrid_weights`; `ServerFeatures.user_fact_mark` / `store_turns` / `content_chunks`; `turn_memories` of `get_usage` follows the plan where the user-fact mark is plan-gated (0.200.0) |
 | [0.54.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0540) | 0.196.0 | `StoreTurns.unjudged_count` / `unjudged_hold_days`, `ContextStats.turns_unjudged` (0.194.0); `KaguraStoreTurnsOffError` for a `conversation` write where turns are not stored, `RememberBatchItemResult.store_turns_off`, `StoreTurns.can_turn_off` (0.195.0); `MemberAPIKey.issued_by_other` (0.196.0). Removed: `update_context(store_turns_ack=)`, `set_store_turns(ack=)` and turning `store_turns` on (a person does it in the web UI from memory-cloud 0.195.0) |
 | [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | Stored conversation turns: `update_context(store_turns=, store_turns_ack=)`, `MemoryClient.get_store_turns` / `set_store_turns`, the `context.store_turns` block, `include_turns`, the turn pool; `update_search_config(user_fact_mark=)` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
 | [0.52.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0520) | 0.191.0 | `llm_selector_enabled` and `--[no-]llm-selector` deprecated (no effect from 0.191.0; sent only when given); `SearchConfig.user_fact_mark_state` and `ServerFeatures.user_fact_mark_require_plan` (0.190.0); user facts may be of any type while the user-fact mark runs (0.189.0); `RollbackSummary`, `IndexerStatusResponse` and `SleepReport` keep their newer fields |
-| [0.51.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0510) | 0.184.0 | The user facts lane: `update_search_config(user_facts_lane=)`, `SearchConfig.user_facts_lane` and `kagura context search-config --user-facts-lane`; `recall` passes the reply's `user_facts` rows through and `kagura recall` lists them on stderr (0.184.0) |
 
 Every release back to 0.13.x, with each surface's floor, how the SDK reads a server version, and the full notes: **[docs/compatibility.md](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md)**.
 
@@ -1028,6 +1038,7 @@ kagura recall "dependency injection" --no-rerank   # skip reranking; no flag fol
 kagura recall "project context" --trusted-only     # exclude connector-ingested memories (filters.trust_tier, v0.24.0+)
 kagura recall "project context" --verbosity full   # uncut summaries + tags; compact is the server default (v0.108.0+)
 kagura recall "deploy runbook" --full 1 --max-chars 40000   # content on the top hit only (v0.114.0+); reply budget (v0.82.0+)
+kagura recall "deploy runbook" --verbosity minimal --max-chars 2000   # smallest reply, budget from 2000 (v0.202.0+)
 kagura recall "which day the team meets" --order date   # oldest first, each hit dated (v0.182.0+)
 kagura recall "ABC-1234 waterproof" --semantic-weight 0.4 --bm25-weight 0.6   # this call's hybrid weights (v0.200.0+)
 # With the context's user facts lane on (v0.184.0+), the JSON carries user_facts after
