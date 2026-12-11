@@ -197,8 +197,8 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
 
     # The smallest reply (memory-cloud v0.202.0+): verbosity="minimal" rows have no score,
     # importance or timestamps, and the reply no context fields, related_tags or hint
-    # (confidence is {level} only). recall's max_chars goes down to 2,000 (every other
-    # call keeps 10,000); verbosity="full" under 10,000 is a ValueError. An older server
+    # (confidence is {level} only). recall's max_chars goes down to 2,000 (the other budgeted
+    # calls keep 10,000; bootstrap's index format has its own 2,000 floor); verbosity="full" under 10,000 is a ValueError. An older server
     # refuses both (KaguraError, validation_error).
     tight = await client.recall(context_id="dev", query="deploy", verbosity="minimal",
                                 max_chars=2_000)

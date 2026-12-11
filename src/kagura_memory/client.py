@@ -1154,8 +1154,9 @@ class KaguraClient:
                 ``validation_error``) and a verbosity other than ``"full"``:
                 an explicit ``verbosity="full"`` under 10,000 is refused
                 here, and where the deployment's default is ``full`` the
-                server refuses an omitted one. Every other ``max_chars`` of
-                this client keeps 10,000-100,000. Over budget the server
+                server refuses an omitted one. The other budgeted calls keep
+                10,000-100,000 (``bootstrap``'s index format has its own
+                2,000 floor). Over budget the server
                 takes ``content`` off the lowest-ranked rows first
                 (``full_applied`` then counts the rows that kept it), then
                 ``context_summary`` off every row

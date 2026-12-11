@@ -10,7 +10,8 @@ leaves out the ``context_*`` fields, ``related_tags`` and ``hint``;
 ``user_facts`` rows come without content.
 
 **recall's own max_chars floor.** ``max_chars`` on ``recall`` takes
-2,000-100,000 (every other tool keeps 10,000-100,000), and ``verbosity="full"``
+2,000-100,000 (the other budgeted tools keep 10,000-100,000; ``bootstrap``'s
+index format has its own 2,000 floor), and ``verbosity="full"``
 under 10,000 is a ``validation_error``. An omitted ``verbosity`` follows the
 deployment default, so only an explicit ``full`` is refused client-side.
 
