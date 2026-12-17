@@ -1739,7 +1739,8 @@ def forget(context_id, memory_id, query, k, memory_ids):
     Delete memories (soft delete).
 
     Deleted memories stay recoverable until the deployment's cleanup window
-    passes (CLEANUP_DELETED_MEMORIES_RETENTION_DAYS, 30 days by default).
+    passes (CLEANUP_DELETED_MEMORIES_RETENTION_DAYS, 30 days by default):
+    `kagura restore MEMORY_ID` brings one back (server v0.208.0+).
 
     Use --memory-id for specific deletion, --ids for several specific
     memories in one call, or --query for bulk deletion. The server refuses
@@ -1783,6 +1784,42 @@ def forget(context_id, memory_id, query, k, memory_ids):
         ),
         context_id,
     )
+
+
+@main.command()
+@click.argument("memory_id")
+@click.option(
+    "--context-id",
+    "-c",
+    help="Restore only if the memory is in this context (a filter; no default context is "
+    "applied, so without it the memory is restored where it lives)",
+)
+def restore(memory_id, context_id):
+    """
+    Bring back one memory `kagura forget` deleted (server v0.208.0+).
+
+    Until the deployment's cleanup window passes (30 days by default). The
+    memory counts against the plan's memory limit again and is searchable
+    once re-embedded; its graph edges do not come back. Prints the reply:
+    "restored": false means it was not deleted and nothing changed. A memory
+    removed another way (Sleep, a session rollback, a cleanup, a connector)
+    is refused with a reason (not_restorable).
+
+    No default context is applied: forget deletes by id in whichever context
+    the memory is, so the memory is restored there, and the reply names that
+    context. --context-id only narrows the lookup.
+
+    \b
+    Examples:
+      kagura restore "abc-123-def"
+      kagura restore "abc-123-def" -c dev
+    """
+
+    async def op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
+        result = await client.restore_memory(memory_id, context_id=context_id)
+        return result.model_dump(mode="json")
+
+    _run_client_command(op, None, needs_context=False)
 
 
 def _echo_forget_rows(rows: Any) -> None:

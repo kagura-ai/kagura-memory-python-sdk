@@ -289,3 +289,78 @@ async def test_restore_memory_on_an_older_server_is_unknown_tool():
     reply = {"status": "error", "error": "unknown_tool", "message": "Unknown tool: restore_memory"}
     err = await _raised(reply, "restore_memory", MEM_A)
     assert type(err) is KaguraError and err.code == "unknown_tool"
+
+
+# ---------------------------------------------------------------------------
+# kagura restore
+# ---------------------------------------------------------------------------
+
+
+def _invoke(*args: str, restore: Any = None) -> tuple[Any, AsyncMock]:
+    """Run ``kagura <args>`` with a mocked client; the config names a default context."""
+    client = AsyncMock()
+    if isinstance(restore, BaseException):
+        client.restore_memory.side_effect = restore
+    else:
+        client.restore_memory.return_value = restore
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=None)
+    config = {"api_key": "key", "mcp_url": "https://test.com/mcp", "context_id": CTX}
+    with (
+        patch("kagura_memory.cli.load_config", return_value=config),
+        patch("kagura_memory.cli.KaguraClient", return_value=client),
+    ):
+        result = CliRunner().invoke(main, list(args))
+    return result, client
+
+
+def test_cli_restore_applies_no_default_context_and_prints_the_reply():
+    reply = RestoreMemoryResult.model_validate(RESTORE_REPLY)
+    result, client = _invoke("restore", MEM_A, restore=reply)
+    assert result.exit_code == 0, result.output
+    client.restore_memory.assert_awaited_once_with(MEM_A, context_id=None)
+    assert json.loads(result.stdout) == reply.model_dump(mode="json")
+
+
+def test_cli_restore_context_id_is_passed_as_the_filter():
+    reply = RestoreMemoryResult.model_validate({**RESTORE_REPLY, "context_id": CTX})
+    for flag in ("--context-id", "-c"):
+        result, client = _invoke("restore", MEM_A, flag, OTHER_CTX, restore=reply)
+        assert result.exit_code == 0, result.output
+        client.restore_memory.assert_awaited_once_with(MEM_A, context_id=OTHER_CTX)
+
+
+def test_cli_restore_of_a_live_memory_exits_zero():
+    reply = RestoreMemoryResult.model_validate(LIVE_REPLY)
+    result, _ = _invoke("restore", MEM_A, restore=reply)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["restored"] is False
+
+
+def test_cli_restore_needs_a_memory_id():
+    result, client = _invoke("restore")
+    assert result.exit_code == 2
+    client.restore_memory.assert_not_called()
+
+
+def test_cli_restore_refusal_prints_the_error_and_its_help():
+    err = KaguraError("restore_memory failed (not_restorable): This memory was merged.")
+    err.code = "not_restorable"
+    err.details = {"reason": "merged_by_sleep", "help": "rollback_sleep_run(report_id) undoes it."}
+    result, _ = _invoke("restore", MEM_A, restore=err)
+    assert result.exit_code == 1
+    assert "not_restorable" in result.output
+    assert "Help: rollback_sleep_run(report_id) undoes it." in result.output
+
+
+def test_cli_restore_help_names_the_floor_and_no_default_context():
+    result = CliRunner().invoke(main, ["restore", "--help"])
+    assert result.exit_code == 0
+    text = " ".join(result.output.split())
+    assert "v0.208.0" in text
+    assert "no default context" in text.lower()
+
+
+def test_cli_forget_help_points_to_restore():
+    result = CliRunner().invoke(main, ["forget", "--help"])
+    assert "kagura restore" in " ".join(result.output.split())

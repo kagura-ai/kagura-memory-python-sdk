@@ -3283,6 +3283,10 @@ class KaguraClient:
         (``CLEANUP_DELETED_MEMORIES_RETENTION_DAYS``, default 30 days, ``0``
         disables the sweep; memory-cloud v0.66.0+), and Sleep retention
         settings can purge sooner, so do not rely on a fixed recovery period.
+        :meth:`restore_memory` brings one deleted memory back until then
+        (memory-cloud v0.208.0+, #3216; ``kagura restore``), without its graph
+        edges; from v0.208.0 a reply that deleted something carries ``help``
+        naming it.
 
         ``query`` mode is refused while recall is degraded (memory-cloud
         v0.66.0+): with the semantic half of hybrid search unavailable, the
