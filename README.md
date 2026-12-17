@@ -477,6 +477,10 @@ async with KaguraClient() as client:
     ids = [r.memory_id for r in saved.results if r.memory_id]
     gone = await client.forget("ctx-uuid", memory_ids=ids)
     print(gone.succeeded, [r.status for r in gone.results])  # deleted | skipped | error
+    print([(r.memory_id, r.context_name) for r in gone.results])  # each row's context (v0.209.0+)
+
+    back = await client.restore_memory(ids[0])        # server v0.208.0+; no default context
+    print(back.restored, back.context_name, back.note)  # restored=False: it was not deleted
 ```
 
 `bootstrap(format=...)` and a `max_chars` below 10,000 need server v0.115.0+, `forget(memory_ids=)`
@@ -484,7 +488,14 @@ v0.117.0+. `describe_tools` / `guide` read the tools a URL does not list and the
 manual (v0.93.0+), `list_revisions` a memory's revision log (v0.113.0+), and `rollback_session`
 plans (`dry_run=True`, the default, always sent) or undoes one session's writes, or the caller's
 own in a window of at most 7 days (v0.113.0+; window v0.114.0+). Each method raises
-`KaguraResponseError` on a reply it cannot read. A batch that wrote nothing raises `KaguraError`:
+`KaguraResponseError` on a reply it cannot read. `restore_memory` (server v0.208.0+) brings back
+one memory `forget` deleted, until the cleanup purge (30 days by default), without its graph
+edges: it restores the memory in whichever context it lives (`context_id=` only narrows the
+lookup), and a refusal is `KaguraError` with `code == "not_restorable"` and
+`details["reason"]`, `KaguraNotFoundError` or, at the memory limit, `KaguraQuotaError`. From
+server v0.209.0 a `rollback_session` un-forget counts against the memory limit too: one with no
+room is `blocked` (`SessionRollbackResult.blocked`), so call again while the status is
+`in_progress`, and after a `blocked` reply free space first. A batch that wrote nothing raises `KaguraError`:
 `code == "batch_failed"` (every item or id failed) or `"batch_refused"` (an atomic
 `remember_batch` with an invalid item) carries the rows in `details["results"]`, while
 `"timeout"` (an atomic batch rolled back at its time limit) carries none, so send fewer items or
@@ -895,15 +906,15 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 ## SDK ↔ memory-cloud Compatibility
 
-`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.56.0 is checked against memory-cloud up to **0.202.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
+`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.57.0 is checked against memory-cloud up to **0.210.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
+| [0.57.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0570) | 0.210.0 | `restore_memory`, `RestoreMemoryResult` and `kagura restore` (no default context), `restored` events in the change log (0.208.0); `rollback_session`'s `blocked` status and `SessionRollbackBlocked`, the context of each `forget` row (0.209.0); `kagura bootstrap --notices off` for headless runs (0.161.0); docs for `also_current`, `target_superseded_by`, `matched`, the new write hints and Japanese `event_phrase` |
 | [0.56.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0560) | 0.202.0 | `recall(verbosity="minimal")` and `kagura recall --verbosity minimal`: rows without score, importance and timestamps, a reply without the context fields, `related_tags` and `hint`; `recall`'s `max_chars` from 2,000 (every other call keeps 10,000), `verbosity="full"` under 10,000 refused locally (0.202.0) |
 | [0.55.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0550) | 0.200.0 | `recall(semantic_weight=, bm25_weight=)`, `kagura recall --semantic-weight/--bm25-weight` and `RecallHybridWeights` for the reply's `hybrid_weights`; `ServerFeatures.user_fact_mark` / `store_turns` / `content_chunks`; `turn_memories` of `get_usage` follows the plan where the user-fact mark is plan-gated (0.200.0) |
 | [0.54.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0540) | 0.196.0 | `StoreTurns.unjudged_count` / `unjudged_hold_days`, `ContextStats.turns_unjudged` (0.194.0); `KaguraStoreTurnsOffError` for a `conversation` write where turns are not stored, `RememberBatchItemResult.store_turns_off`, `StoreTurns.can_turn_off` (0.195.0); `MemberAPIKey.issued_by_other` (0.196.0). Removed: `update_context(store_turns_ack=)`, `set_store_turns(ack=)` and turning `store_turns` on (a person does it in the web UI from memory-cloud 0.195.0) |
 | [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | Stored conversation turns: `update_context(store_turns=, store_turns_ack=)`, `MemoryClient.get_store_turns` / `set_store_turns`, the `context.store_turns` block, `include_turns`, the turn pool; `update_search_config(user_fact_mark=)` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
-| [0.52.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0520) | 0.191.0 | `llm_selector_enabled` and `--[no-]llm-selector` deprecated (no effect from 0.191.0; sent only when given); `SearchConfig.user_fact_mark_state` and `ServerFeatures.user_fact_mark_require_plan` (0.190.0); user facts may be of any type while the user-fact mark runs (0.189.0); `RollbackSummary`, `IndexerStatusResponse` and `SleepReport` keep their newer fields |
 
 Every release back to 0.13.x, with each surface's floor, how the SDK reads a server version, and the full notes: **[docs/compatibility.md](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md)**.
 
@@ -1050,6 +1061,7 @@ kagura recall "ABC-1234 waterproof" --semantic-weight 0.4 --bm25-weight 0.6   # 
 kagura explore -m "memory-uuid" --depth 3
 kagura forget -m "memory-uuid"
 kagura forget --ids "uuid-1,uuid-2"                  # up to 50, one row per id (server v0.117.0+); not with -k
+kagura restore "memory-uuid"                         # bring back one forgotten memory where it lives (server v0.208.0+)
 # When every id fails (batch_failed), each row goes to stderr as "<id> <status> [<error>]": resend the not_attempted ones.
 kagura bootstrap --since 7d --format index --max-chars 5000   # session start (v0.93.0+; index v0.115.0+)
 kagura bootstrap --notices off                       # headless run: this call claims no service notices (v0.161.0+)
@@ -1553,6 +1565,7 @@ scope the server lists, `memory:admin` and `memory:delete` included.
 | Agent bootstrap (get_agent_bootstrap — one-call session-start rehydration) | `KaguraClient` / `AgentsClient` | MCP + REST | API Key |
 | Session start + deterministic lanes (bootstrap, changes_since, list_matching) | `KaguraClient` | MCP | API Key |
 | Batch writes and deletes (remember_batch, forget `memory_ids=`) | `KaguraClient` | MCP | API Key |
+| Restore a forgotten memory (restore_memory) | `KaguraClient` | MCP | API Key |
 | Revision log and session rollback (list_revisions, rollback_session) | `KaguraClient` | MCP | API Key |
 | Tool discovery and manual (describe_tools, guide) | `KaguraClient` | MCP | API Key |
 | Agent registry + context bindings (register/list/update/delete, bind/unbind — owner/admin) | `KaguraClient` / `AgentsClient` | MCP + REST | API Key |

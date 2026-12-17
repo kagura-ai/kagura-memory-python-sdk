@@ -149,6 +149,8 @@ _STALE_PHRASES = [
     "21 tools on v0.141.0",
     "every tool (72)",
     "``restored`` too in the revision lane",
+    # #373: the SDK is checked against memory-cloud v0.210.0.
+    "Checked against memory-cloud up to **v0.202.0**",
 ]
 
 
@@ -843,6 +845,38 @@ def test_compat_0_56_section() -> None:
         assert term in section, f"the section lacks {term!r}"
     assert "**How this was checked.**" in section
     assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_57_section() -> None:
+    """#373 / #349: the 0.57.0 section names its ceiling (memory-cloud v0.210.0) and floors."""
+    section = _compat_sections()["0.57.0"]
+    assert _ceiling(section) == "0.210.0"
+    floors = _min_line(section)
+    for floor in (
+        "0.161.0 `kagura bootstrap --notices off`",
+        "0.208.0 `restore_memory` (`RestoreMemoryResult`), `kagura restore`",
+        "0.209.0 `SessionRollbackResult.blocked` (`SessionRollbackBlocked`)",
+        "`ForgetIdResult.context_id` / `context_name`",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    assert "kagura-memory-python-sdk/issues/373" in section
+    assert "kagura-memory-python-sdk/issues/349" in section
+    for issue in ("3216", "3223", "3224", "3217", "3228", "3210", "3211", "3213"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks #{issue}"
+    for term in (
+        "22 tools",
+        "not_restorable",
+        "unknown_tool",
+        "no default context",
+        "`in_progress`",
+        "No call was made",
+        "Japanese",
+    ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
+    assert "POST /api/v1/memory/{memory_id}/restore" in section
     assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
 
 
