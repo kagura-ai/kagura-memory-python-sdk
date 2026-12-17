@@ -2443,9 +2443,12 @@ class _ContextEcho(BaseModel):
 class ChangeEvent(BaseModel):
     """One row of the change log — ``changes_since`` and ``bootstrap``'s ``changes`` lane.
 
-    ``kind`` is ``created``, ``updated``, ``superseded`` or ``forgotten``
-    (``restored`` too in the revision lane: ``changes_since(session_id=)`` or
-    ``by_me=True``), a plain ``str``. ``summary`` is ``None`` for every event
+    ``kind`` is ``created``, ``updated``, ``superseded``, ``forgotten`` or
+    ``restored``, a plain ``str``. ``restored`` is an un-forget by
+    ``restore_memory`` or ``rollback_session``: in the change log (and so in
+    ``bootstrap``'s lane) from memory-cloud v0.208.0 (#3216), in the
+    revision lane (``changes_since(session_id=)`` or ``by_me=True``) since
+    v0.113.0. ``summary`` is ``None`` for every event
     of a memory that is forgotten now (memory-cloud v0.96.0+, #1876).
     ``superseded_by`` is the newer memory, on ``superseded`` events only. In a
     ``bootstrap(format="index")`` reply ``summary`` is cut to 80 characters
@@ -2855,6 +2858,11 @@ class ForgetIdResult(BaseModel):
     call's time budget did not reach is ``error`` with ``error ==
     "not_attempted"`` (memory-cloud v0.118.0+, #2191): resend it. Plain
     ``str``; ``correlation_id`` comes with a server failure.
+
+    A ``deleted`` row carries ``context_id`` / ``context_name``, the context
+    the memory was in (memory-cloud v0.209.0+, #3224): a by-id forget
+    deletes the memory in whichever context it is, which can differ from
+    the call's. ``None`` on the other rows and from an older server.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -2864,6 +2872,8 @@ class ForgetIdResult(BaseModel):
     error: str | None = None
     message: str | None = None
     correlation_id: str | None = None
+    context_id: str | None = None
+    context_name: str | None = None
 
 
 class ForgetBatchResult(_ContextEcho):
@@ -2874,7 +2884,12 @@ class ForgetBatchResult(_ContextEcho):
     id failed); ``memory_ids`` lists the deleted ids and ``deleted_count`` /
     ``succeeded`` count them, ``failed`` counts the ``error`` rows. Of the
     ``context_*`` echo, ``forget`` sends ``context_id`` and ``context_name``
-    only.
+    only. From memory-cloud v0.209.0 (#3224) they name the context the
+    deleted memories were in, and are ``None`` when those were in several
+    contexts: read each row's own ``context_id`` / ``context_name`` then.
+    With nothing deleted they name the call's context. ``help`` (v0.208.0+,
+    #3216) comes when something was deleted and names
+    :meth:`~kagura_memory.KaguraClient.restore_memory`.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -2887,6 +2902,39 @@ class ForgetBatchResult(_ContextEcho):
     succeeded: int
     skipped: int
     failed: int
+    session_id: str | None = None
+    help: str | None = None
+
+
+class RestoreMemoryResult(_ContextEcho):
+    """Reply of the ``restore_memory`` MCP tool (memory-cloud v0.208.0+, #3216).
+
+    ``restored`` is ``True`` when the memory came back and ``False`` when it
+    was not deleted (nothing changed): both are a success. A restored memory
+    is ``embedding_status`` ``"pending"`` and searchable once re-embedded;
+    ``version`` is its version. ``edges_restored`` is always ``False``: the
+    graph edges the delete removed do not come back, and ``note`` says what
+    that means for ``supersedes`` links (an older memory it superseded shows
+    in recall beside it again). After a restore, ``help`` says how to relink
+    with ``create_edge``. ``session_id`` comes when the request has a session
+    (for :meth:`~kagura_memory.KaguraClient.changes_since` /
+    :meth:`~kagura_memory.KaguraClient.rollback_session`).
+
+    Of the ``context_*`` echo, ``restore_memory`` sends ``context_id`` and
+    ``context_name`` only: the context the memory was restored into, which
+    is where it lives, whatever context the connection defaults to.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str = "success"
+    restored: bool
+    memory_id: str
+    version: int
+    embedding_status: str
+    edges_restored: bool = False
+    note: str
+    help: str | None = None
     session_id: str | None = None
 
 
@@ -3041,8 +3089,11 @@ class SessionRollbackItem(BaseModel):
     ``deleted_by_other``, ``resource_row``, ``not_permitted`` (v0.134.0+,
     #2432), ``prior_erased``, ``already_forgotten``, and from v0.193.0
     (#3091) ``turn_not_private`` / ``turn_pool_full`` for a stored
-    conversation turn left deleted, ...). ``fields`` are the
-    fields a ``restore`` puts back. Plain ``str`` throughout.
+    conversation turn left deleted, ...), or from v0.209.0 (#3223)
+    ``blocked`` with ``cause == "memory_limit"``: an un-forget the plan's
+    memory limit has no room for (see :class:`SessionRollbackBlocked`).
+    ``fields`` are the fields a ``restore`` puts back. Plain ``str``
+    throughout.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3056,11 +3107,16 @@ class SessionRollbackItem(BaseModel):
 
 
 class SessionRollbackSummary(BaseModel):
-    """What one ``rollback_session`` call reversed, skipped and failed.
+    """What one ``rollback_session`` call reversed, skipped, blocked and failed.
 
     ``skipped_items`` are ``{memory_id, kind, cause}`` dicts and ``errors``
-    one line per failed item (with its correlation id). Counters a newer
-    server adds stay in ``model_extra``.
+    one line per failed item (with its correlation id). ``blocked`` counts
+    the un-forgets the plan's memory limit kept back in this call and
+    ``blocked_items`` lists them as ``{memory_id, kind, cause}`` dicts
+    (``cause`` ``"memory_limit"``; memory-cloud v0.209.0+, #3223; ``0`` /
+    ``[]`` from an older server). A blocked item is counted again by every
+    call until it fits, so the server leaves it out of ``totals``. Counters a
+    newer server adds stay in ``model_extra``.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3073,7 +3129,37 @@ class SessionRollbackSummary(BaseModel):
     chunks_requeued: int = 0
     points_requeued: int = 0
     skipped_items: list[dict[str, Any]] = Field(default_factory=list)
+    blocked: int = 0
+    blocked_items: list[dict[str, Any]] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+
+
+class SessionRollbackBlocked(BaseModel):
+    """The ``blocked`` block of ``rollback_session`` (memory-cloud v0.209.0+, #3223).
+
+    Un-forgets the plan's memory limit has no room for stay deleted: they
+    are neither skipped nor failed, their events stay unhandled and the
+    rollback is not completed. Free space first (see ``remedies``: a plain
+    ``list[str]``, ``cleanup``, then ``upgrade`` where billing offers one or
+    ``admin`` where it does not), then make the same call; a call before
+    that restores none of them.
+
+    Attributes:
+        cause: ``"memory_limit"`` (a plain ``str``).
+        count: How many un-forgets were kept back (on a dry run: would be).
+        current: Live memories counted against the limit (on a dry run,
+            before the rollback); ``None`` when the server did not send it.
+        limit: The workspace's effective memory limit, or ``None``.
+        remedies: What frees room, as on a memory cap refusal.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    cause: str
+    count: int
+    current: int | None = None
+    limit: int | None = None
+    remedies: list[str] = Field(default_factory=list)
 
 
 class SessionRollbackResult(_ContextEcho):
@@ -3082,8 +3168,16 @@ class SessionRollbackResult(_ContextEcho):
     ``status`` is ``dry_run`` (``plan`` counts per action and ``items`` lists
     up to 100 planned memories, ``items_truncated`` past that), or after a
     real run ``rolled_back`` / ``in_progress`` (``remaining`` events left:
-    call again with the same arguments), with ``summary`` for this call and
-    ``totals`` for every call of the rollback so far. The mode echo is
+    call again with the same arguments) / ``blocked`` (memory-cloud
+    v0.209.0+, #3223: only un-forgets the plan's memory limit has no room
+    for are left, so free space first (see ``blocked.remedies``), then make
+    the same call; calling again before that changes nothing), with ``summary`` for this call and
+    ``totals`` for every call of the rollback so far. Loop on
+    ``in_progress`` only. ``blocked`` (a :class:`SessionRollbackBlocked`)
+    comes whenever an un-forget was kept back: on ``status == "blocked"``,
+    on an ``in_progress`` reply while other work remains, and on a dry run
+    as a forecast (``plan["blocked"]``, items with ``action == "blocked"``);
+    ``None`` otherwise and from an older server. The mode echo is
     ``session_id``, or the effective ``since`` / ``until`` of a window
     (v0.114.0+, #2121); ``until_from == "unfinished_rollback"`` says the
     ``until`` is an earlier call's. Plain ``str`` statuses.
@@ -3106,6 +3200,7 @@ class SessionRollbackResult(_ContextEcho):
     rollback_status: str | None = None
     summary: SessionRollbackSummary | None = None
     totals: dict[str, Any] | None = None
+    blocked: SessionRollbackBlocked | None = None
     help: str | None = None
 
 

@@ -21,6 +21,7 @@ from ._auth import (
 )
 from ._guardrail_export import write_guardrail_block
 from ._http import (
+    mcp_url_with_query,
     normalize_add_tools,
     normalize_guardrails,
     normalize_notices,
@@ -352,6 +353,20 @@ def _cli_error_message(e: BaseException, message: str | None = None) -> str:
     return "\n".join(lines)
 
 
+def _notices_option(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
+    """``--notices off``; None when absent.
+
+    memory-cloud reads only ``off`` (trimmed, any case) and ignores any other
+    value, so anything else is refused here instead.
+    """
+    if value is None:
+        return None
+    try:
+        return normalize_notices(value)
+    except ValueError as e:
+        raise click.BadParameter(str(e)) from None
+
+
 def _run_client_command(
     operation: Callable[[KaguraClient, str], Awaitable[dict[str, Any]]],
     context_id: str | None,
@@ -359,6 +374,7 @@ def _run_client_command(
     needs_context: bool = True,
     footer: Callable[[dict[str, Any]], str | None] | None = None,
     render: Callable[[dict[str, Any]], str] | None = None,
+    notices: str | None = None,
 ) -> None:
     """
     Execute a client operation with standard boilerplate.
@@ -371,7 +387,9 @@ def _run_client_command(
 
     ``footer`` builds an optional line from the result, printed on stderr
     after the JSON so stdout stays parseable. ``render`` replaces the JSON
-    on stdout with its text (a table).
+    on stdout with its text (a table). ``notices`` (``"off"``) puts
+    ``?notices=off`` on the MCP URL of this one call, whichever credential
+    source resolved it (#349); nothing is stored.
     """
     try:
         config = load_config()
@@ -382,6 +400,8 @@ def _run_client_command(
             api_key=config.get("api_key") or None,
             mcp_url=config.get("mcp_url") or None,
         )
+        if notices is not None:
+            client.mcp_url = mcp_url_with_query(client.mcp_url, notices=notices)
 
         async def _run() -> dict[str, Any]:
             async with client:
@@ -1258,7 +1278,17 @@ def reference(context_id, memory_id):
     help="Response budget in characters, 2000-100000 (below 10000 needs server v0.115.0+; "
     "default 20000)",
 )
-def bootstrap(context_id, since, include, reply_format, max_chars):
+@click.option(
+    "--notices",
+    metavar="off",
+    callback=_notices_option,
+    help="off: this call's reply carries no service notices (server v0.161.0+), for a "
+    "headless run (cron, CI) with a person's own credential, which would otherwise use up "
+    "that person's notices: each is delivered once per person. Adds ?notices=off to the MCP "
+    "URL of this call only, whatever the credential source; nothing is stored. 'off' is the "
+    "only value; without it notices stay on.",
+)
+def bootstrap(context_id, since, include, reply_format, max_chars, notices):
     """
     Open a session on one context in one call (server v0.93.0+).
 
@@ -1272,6 +1302,7 @@ def bootstrap(context_id, since, include, reply_format, max_chars):
       kagura bootstrap
       kagura bootstrap --since 7d --format index --max-chars 5000
       kagura bootstrap -c dev --include pinned,changes --since 2026-11-01
+      kagura bootstrap --notices off   # headless: leave the person's notices unread
     """
     lanes: Any = _parse_tags(include)  # the client checks the lane names
 
@@ -1281,7 +1312,7 @@ def bootstrap(context_id, since, include, reply_format, max_chars):
         )
         return result.model_dump(mode="json", by_alias=True)
 
-    _run_client_command(op, context_id)
+    _run_client_command(op, context_id, notices=notices)
 
 
 @main.command(name="changes")
@@ -1290,8 +1321,9 @@ def bootstrap(context_id, since, include, reply_format, max_chars):
 @click.option("--until", help="Window end, exclusive (ISO 8601; default: now)")
 @click.option(
     "--kinds",
-    help="Comma-separated kinds: created,updated,superseded,forgotten "
-    "(with --session-id/--by-me: created,updated,forgotten,restored). Default: all",
+    help="Comma-separated kinds: created,updated,superseded,forgotten,restored "
+    "(restored: server v0.208.0+; with --session-id/--by-me: created,updated,forgotten,"
+    "restored). Default: all",
 )
 @click.option("--cursor", help="next_cursor of the previous page")
 @click.option("--limit", type=click.IntRange(1, 100), help="Changes per page (default 50)")
@@ -1315,8 +1347,9 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
     List what changed in a context since SINCE, oldest first (server v0.93.0+).
 
     SINCE is ISO 8601 (naive = UTC). Events are created, updated,
-    superseded (with superseded_by) and forgotten; a forgotten memory's
-    events carry no summary. Page on with --cursor while has_more is true.
+    superseded (with superseded_by), forgotten and restored (`kagura restore`
+    or a session rollback; server v0.208.0+); a forgotten memory's events
+    carry no summary. Page on with --cursor while has_more is true.
 
     \b
     Examples:
@@ -1739,7 +1772,8 @@ def forget(context_id, memory_id, query, k, memory_ids):
     Delete memories (soft delete).
 
     Deleted memories stay recoverable until the deployment's cleanup window
-    passes (CLEANUP_DELETED_MEMORIES_RETENTION_DAYS, 30 days by default).
+    passes (CLEANUP_DELETED_MEMORIES_RETENTION_DAYS, 30 days by default):
+    `kagura restore MEMORY_ID` brings one back (server v0.208.0+).
 
     Use --memory-id for specific deletion, --ids for several specific
     memories in one call, or --query for bulk deletion. The server refuses
@@ -1783,6 +1817,43 @@ def forget(context_id, memory_id, query, k, memory_ids):
         ),
         context_id,
     )
+
+
+@main.command()
+@click.argument("memory_id")
+@click.option(
+    "--context-id",
+    "-c",
+    help="Restore only if the memory is in this context (a filter; no default context is "
+    "applied, so without it the memory is restored where it lives)",
+)
+def restore(memory_id, context_id):
+    """
+    Bring back one memory that `kagura forget` deleted (server v0.208.0+).
+
+    This works until the deployment's cleanup purge removes the deleted
+    memory (30 days by default); a restored memory is not purged. The
+    memory counts against the plan's memory limit again and is searchable
+    once re-embedded; its graph edges do not come back. Prints the reply:
+    "restored": false means it was not deleted and nothing changed. A memory
+    removed another way (Sleep, a session rollback, a cleanup, a connector)
+    is refused with a reason (not_restorable).
+
+    No default context is applied: forget deletes by id in whichever context
+    the memory is, so the memory is restored there, and the reply names that
+    context. --context-id only narrows the lookup.
+
+    \b
+    Examples:
+      kagura restore <memory-uuid>
+      kagura restore <memory-uuid> -c <context-uuid>
+    """
+
+    async def op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
+        result = await client.restore_memory(memory_id, context_id=context_id)
+        return result.model_dump(mode="json")
+
+    _run_client_command(op, None, needs_context=False)
 
 
 def _echo_forget_rows(rows: Any) -> None:
@@ -2806,25 +2877,11 @@ def _default_context_option(ctx, param, value: str | None) -> str | None:
         raise click.BadParameter(str(e)) from None
 
 
-def _notices_option(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
-    """``--notices off``; None when absent.
-
-    memory-cloud reads only ``off`` (trimmed, any case) and ignores any other
-    value, so anything else is refused here instead.
-    """
-    if value is None:
-        return None
-    try:
-        return normalize_notices(value)
-    except ValueError as e:
-        raise click.BadParameter(str(e)) from None
-
-
 # `--tool-profile` / `--add-tools` on `kagura setup claude|codex|hermes|openclaw` (#300).
 _TOOL_PROFILE_HELP = (
     "Add ?profile=NAME to the upstream MCP URL (server v0.73.0+): the tools tools/list "
-    "shows. Without it memory-cloud 0.93.0+ lists 'core' (21 tools on 0.141.0); 'full' "
-    "lists every tool (72); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
+    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.210.0); 'full' "
+    "lists every tool (74); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
     "without describe_tools and guide; 'write' (v0.195.0+) lists only remember, "
     "remember_batch, update_memory and forget. The server knows only these five "
     "(case-sensitive) and fails tools/list for any other name. A profile is a view, "

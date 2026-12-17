@@ -85,10 +85,12 @@ from .models import (
     RecallOrder,
     RecallVerbosity,
     RememberBatchResult,
+    RestoreMemoryResult,
     RevisionsPage,
     RollbackResult,
     RollbackSummary,
     ServerInfo,
+    SessionRollbackBlocked,
     SessionRollbackResult,
     SessionRollbackSummary,
     SleepReport,
@@ -345,8 +347,8 @@ class KaguraClient:
                 ``?tools=a,b`` (v0.73.0+) and ``?add_tools=a,b`` (v0.129.0+)
                 choose what ``tools/list`` (:meth:`get_tool_definitions`)
                 returns: a bare URL lists the ``core`` profile on
-                memory-cloud 0.93.0+ (21 tools on 0.141.0, memory-cloud#1849)
-                and ``?profile=full`` every tool (72). A profile is a view,
+                memory-cloud 0.93.0+ (22 tools on 0.210.0, memory-cloud#1849)
+                and ``?profile=full`` every tool (74). A profile is a view,
                 not an authorization boundary — ``tools/call`` reaches an
                 unlisted tool, so the methods here keep working on a
                 ``core`` or ``full`` URL — except that :meth:`recall`'s
@@ -802,6 +804,16 @@ class KaguraClient:
                 payload that the server should store as-is. Reserved keys the
                 server validates: ``location``, ``trigger`` (``type="time"``)
                 and ``tool_trigger`` (see ``tool_trigger`` below).
+                ``event_phrase`` (memory-cloud v0.152.0+) is a relative date
+                as the material states it ("last weekend", "two weeks ago"),
+                which the server resolves into ``event_start`` /
+                ``event_end`` against ``observed_at``; from v0.208.0 (#3213)
+                Japanese phrases resolve too (きのう, 先週の土曜日, 来週末,
+                三日前, 2か月後; weeks start on Monday, ambiguous phrases stay
+                unresolved), and a resolved phrase in either language
+                replaces the ``event_start`` / ``event_end`` sent with it.
+                With a relative phrase pass ``observed_at`` as a date alone:
+                the phrase is counted from its UTC day.
             context: Open-ended context metadata JSON. Less structured than
                 ``details``; useful for free-form provenance hints.
             delivery_mode: When the memory is surfaced. ``"on_recall"``
@@ -897,6 +909,20 @@ class KaguraClient:
             ``store_turns_off`` for a ``type="conversation"`` write stored as
             an ordinary memory; from v0.195.0 that write is refused instead
             (:class:`~kagura_memory.exceptions.KaguraStoreTurnsOffError`).
+            From v0.207.0 (#3210) a ``supersedes`` write may add
+            ``supersede_sibling`` entries (at most five): other memories that
+            still read as current for the fact just replaced, each with the
+            call that resolves it; nothing is replaced automatically. From
+            v0.208.0 (#3218) ``observed_at_no_offset`` says a time without
+            an offset was read as UTC, and ``supersedes_shorter`` asks
+            whether a replacement under half the length of a long memory
+            restated everything that still holds. From v0.209.0 (#3229)
+            ``event_unresolved`` says what to send when a
+            ``details.event_phrase`` did not resolve. From v0.207.0 (#3215)
+            and v0.209.0 (#3227) a kana or CJK character counts as two for
+            ``summary_short`` / ``summary_long``, and a mostly Japanese or
+            Chinese summary draws ``summary_short`` only under about 20
+            characters.
             The set is
             open: a newer server may add codes, so branch on the ones you
             know and show the ``hint`` of any other. The memory is stored
@@ -1284,7 +1310,33 @@ class KaguraClient:
               ``update_memory(accept_supersede_candidate=True)`` would go
               through — as :meth:`reference` has since v0.137.0 (#2427); see
               :meth:`reference` for the reasons. It is absent on an older
-              server and where the server could not evaluate it.
+              server and where the server could not evaluate it. From
+              memory-cloud v0.207.0 (#3210) a candidate that another live
+              memory already supersedes also carries
+              ``target_superseded_by``, the current memory (the head of the
+              chain of ``supersedes`` edges from the candidate, set only when
+              the caller may see it); compare this memory with that one,
+              not with the candidate. When that head is this memory itself,
+              the candidate carries ``already_current`` (``True``) instead: this
+              memory is the current version, and the suggestion can be
+              ignored or dismissed. Both are absent otherwise, and an accept
+              of such a candidate is refused (``target_superseded``, see
+              :meth:`update_memory`).
+            - ``also_current`` (memory-cloud v0.208.0+, #3217; ``dates`` and
+              ``own_date`` v0.209.0+, #3228): on a row that heads its chain
+              of ``supersedes`` edges when another memory also reads as
+              current for the fact it replaced (a fact replaced twice).
+              ``{memory_ids, dates, own_date, hint}``: up to 5 other heads
+              the caller may see, newest first; ``dates`` gives each one's
+              ``observed_at`` as stored, else its ``created_at`` (UTC), in the
+              same order, and ``own_date`` this row's date read the same way
+              (a ``"minimal"`` row has no ``created_at``); ``hint`` names the
+              next step. One is stale: ``create_edge(source_id=<right one>,
+              target_id=<stale one>, edge_type="supersedes")``, usually the
+              later date wins; both are right: a ``related_to`` edge between
+              them ends the mark. Nothing is changed for the caller. Not on
+              ``user_facts`` rows or a superseded ``include_superseded`` row.
+              Rows stay dicts: read it with ``.get("also_current")``.
 
         Since memory-cloud v0.78.0 (#1683) ``tools/list`` annotates ``recall``
         as not read-only and destructive: recall's Hebbian learning reweights
@@ -2433,8 +2485,8 @@ class KaguraClient:
         workspace answers as without the argument.
 
         Returns:
-            The envelope ``{status, contexts, count, total, limit, can_create,
-            has_more, next_cursor, hint?}``:
+            The envelope ``{status, contexts, count, matched?, total, limit,
+            can_create, has_more, next_cursor, hint?}``:
 
             - ``contexts``: the items described above.
             - ``count``: from memory-cloud v0.170.0 (#2891), the number of
@@ -2445,6 +2497,10 @@ class KaguraClient:
               was the number the caller can see. Either way it is counted
               before ``name_contains`` and is the same on every page. ``0``
               when the access lookup failed.
+            - ``matched``: with ``name_contains``, the number of contexts
+              the filter matches across every page (memory-cloud v0.207.0+,
+              #3211); absent without a filter and from an older server (read
+              it with ``result.get("matched")``).
             - ``total``: contexts in this response (v0.73.0+). ``0`` on no
               match is still a success.
             - ``has_more`` / ``next_cursor``: whether more contexts follow
@@ -2732,9 +2788,9 @@ class KaguraClient:
         including tool names, descriptions, and parameter schemas.
 
         The list is the view the MCP URL's query selects, not every tool: on
-        memory-cloud 0.93.0+ a bare URL lists the ``core`` profile (21 tools
-        on 0.141.0, memory-cloud#1849), ``?profile=full`` lists all of them
-        (72), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
+        memory-cloud 0.93.0+ a bare URL lists the ``core`` profile (22 tools
+        on 0.210.0, memory-cloud#1849), ``?profile=full`` lists all of them
+        (74), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
         memory-cloud#2354) and ``?tools=a,b`` is an allowlist. A profile is
         a view, not an authorization boundary: a tool left out of the list
         stays callable, so every method of this client works whatever it
@@ -2863,6 +2919,12 @@ class KaguraClient:
             carrier's author, the account the accept writes under, so a
             linked caller's own different edge no longer reports it.
             Accept it with ``update_memory(accept_supersede_candidate=True)``.
+            From v0.207.0 (#3210) the candidate also carries
+            ``target_superseded_by`` (another memory already supersedes the
+            candidate: the current one) or ``already_current`` (``True``: this
+            memory already replaces it through later links) as on
+            :meth:`recall`; the accept is then refused
+            (``target_superseded``).
 
         A call without an offset counts as a read in the memory's access
         stats; a continuation counts only when it is the session's first read
@@ -3041,7 +3103,13 @@ class KaguraClient:
                 (v0.137.0+) or on the :meth:`recall` row (v0.142.0+, #2508):
                 it says whether the accept would be refused, and from v0.142.0
                 (#2614) reports that guardrail gate as the ``not_writable``
-                reason. Sent only when ``True``. Keyword-only.
+                reason. Sent only when ``True``. Keyword-only. From
+                memory-cloud v0.207.0 (#3210) a candidate another memory
+                already supersedes is refused with ``target_superseded``
+                (``details`` names ``target_superseded_by``, or carries
+                ``already_current``; nothing written), and one another write
+                holds with the retryable ``supersede_target_busy`` (send the
+                same call again in a moment).
             verbose: ``True`` asks for ``persistence.detail`` (memory-cloud
                 v0.93.0+, #1851). Sent only when ``True``. Keyword-only.
 
@@ -3110,7 +3178,13 @@ class KaguraClient:
                 by this memory's author already links the pair (the accept
                 writes under that author; ``details["existing_edge"]``;
                 nothing written). This error code is not the ``acceptance``
-                reason of the same name, which predicts it.
+                reason of the same name, which predicts it. From v0.207.0
+                (#3210) an accept answers ``code == "target_superseded"``
+                when another memory already supersedes the candidate
+                (``details["target_superseded_by"]``, or
+                ``details["already_current"]``; nothing written) and the
+                retryable ``code == "supersede_target_busy"`` while another
+                write holds it (``retryable`` is ``True``).
         """
         if not memory_id and not external_id:
             raise ValueError("Provide exactly one of memory_id or external_id")
@@ -3282,6 +3356,10 @@ class KaguraClient:
         (``CLEANUP_DELETED_MEMORIES_RETENTION_DAYS``, default 30 days, ``0``
         disables the sweep; memory-cloud v0.66.0+), and Sleep retention
         settings can purge sooner, so do not rely on a fixed recovery period.
+        :meth:`restore_memory` brings one deleted memory back until then
+        (memory-cloud v0.208.0+, #3216; ``kagura restore``), without its graph
+        edges; from v0.208.0 a reply that deleted something carries ``help``
+        naming it.
 
         ``query`` mode is refused while recall is degraded (memory-cloud
         v0.66.0+): with the semantic half of hybrid search unavailable, the
@@ -3323,8 +3401,16 @@ class KaguraClient:
             (``deleted_count``, ``memory_ids``) — may be fewer than
             targeted, see above. Since memory-cloud v0.113.0 (#2044) it adds
             ``session_id`` when the request has a session (for
-            :meth:`changes_since` / :meth:`rollback_session`). For
-            ``memory_ids``: a :class:`~kagura_memory.models.ForgetBatchResult`.
+            :meth:`changes_since` / :meth:`rollback_session`). Its
+            ``context_id`` / ``context_name`` name the context the deleted
+            memory was in (memory-cloud v0.209.0+, #3224), which can differ
+            from ``context_id``: a by-id forget deletes the memory in
+            whichever context it is (a ``query`` forget deletes matches of
+            the call's context, and a call that deleted nothing names the
+            call's context). For ``memory_ids``: a
+            :class:`~kagura_memory.models.ForgetBatchResult`, whose rows
+            carry their own context and whose top-level pair is ``None``
+            when the deleted memories were in several contexts.
 
         Raises:
             ValueError: If none of ``memory_id``, ``query`` and
@@ -3362,6 +3448,77 @@ class KaguraClient:
             arguments["query"] = query
             arguments["k"] = _FORGET_DEFAULT_K if k is None else k
         return await self._call_tool_checked("forget", arguments)
+
+    async def restore_memory(
+        self, memory_id: str, *, context_id: str | None = None
+    ) -> RestoreMemoryResult:
+        """Bring back one memory :meth:`forget` deleted.
+
+        Calls the ``restore_memory`` MCP tool (memory-cloud v0.208.0+,
+        #3216; in the ``core`` profile, 22 tools from v0.208.0). It restores
+        the memory a caller's ``forget`` deleted until the deployment's
+        cleanup purge removes the row
+        (``CLEANUP_DELETED_MEMORIES_RETENTION_DAYS``, 30 days by default).
+        The memory counts against the plan's memory limit again, comes back
+        ``embedding_status`` ``"pending"`` and is searchable once re-embedded.
+        Its graph edges do not come back: an older memory it superseded shows
+        in :meth:`recall` beside it again, and so does this one if a newer
+        memory superseded it; relink with :meth:`create_edge`
+        (``edge_type="supersedes"``). :meth:`changes_since` lists the restore
+        as a ``restored`` event. A memory that is not deleted answers
+        ``restored=False`` and nothing changes: that is a result, not an
+        error. Needs what ``forget`` needs plus a write: write access to the
+        memory and a writable context (a viewer is refused, and a tool
+        guardrail needs context editor and a user credential).
+
+        No default context is applied, here or in ``kagura restore``:
+        ``forget`` deletes by id in whichever context the memory is, so
+        without ``context_id`` the memory is restored where it lives and the
+        reply's ``context_id`` / ``context_name`` name that context.
+
+        The REST twin ``POST /api/v1/memory/{memory_id}/restore`` is not
+        wrapped.
+
+        Args:
+            memory_id: UUID of the deleted memory (the ``memory_ids`` of the
+                ``forget`` reply, or a ``forgotten`` event of
+                :meth:`changes_since`). Checked locally, like
+                ``forget(memory_ids=)``'s ids, and sent as given.
+            context_id: A filter: restore only if the memory is in this
+                context; a memory of another context is not found. Omit it to
+                restore the memory wherever it is. Keyword-only, sent only
+                when given.
+
+        Returns:
+            :class:`~kagura_memory.models.RestoreMemoryResult`.
+
+        Raises:
+            TypeError: ``memory_id`` is not a ``str`` (before any request).
+            ValueError: ``memory_id`` is not a UUID (before any request).
+            KaguraNotFoundError: ``memory_not_found``: no such memory, the
+                caller may not write it, or it is in another context than
+                ``context_id`` (``help`` says to call again without it).
+            KaguraQuotaError: The plan's memory limit (or, for a stored
+                conversation turn, the turn pool) is full; free space first.
+            KaguraError: ``code == "not_restorable"`` when the memory was not
+                deleted by a caller's ``forget``; ``details["reason"]`` is
+                ``merged_by_sleep`` (undo the Sleep run with
+                :meth:`rollback_sleep_run`), ``resource_row``,
+                ``author_erased``, ``rolled_back``, ``replaced``,
+                ``turn_not_private`` or ``not_forgotten``. Also
+                ``permission_denied`` (a viewer, or a guardrail below context
+                editor) and ``validation_error`` (a guardrail with an
+                agent-bound key). A server before v0.208.0 has no such tool:
+                ``code == "unknown_tool"``.
+            KaguraResponseError: The reply does not match
+                :class:`~kagura_memory.models.RestoreMemoryResult`
+                (``operation="restore_memory"``).
+        """
+        arguments: dict[str, Any] = {"memory_id": _checked_memory_id(memory_id)}
+        if context_id is not None:
+            arguments["context_id"] = context_id
+        result = await self._call_tool_checked("restore_memory", arguments)
+        return parse_response(RestoreMemoryResult, result, operation="restore_memory")
 
     async def bootstrap(
         self,
@@ -3498,9 +3655,17 @@ class KaguraClient:
         Calls the ``changes_since`` MCP tool (memory-cloud v0.93.0+, #1852): a
         deterministic memory-level change log — ``created``, ``updated``
         (Sleep maintenance included), ``superseded`` (with
-        ``superseded_by``) and ``forgotten`` events — keyset-paged. A soft
-        delete logs ``forgotten`` only (v0.98.0+, #1924), and every event of
-        a memory that is forgotten now has no ``summary`` (v0.96.0+, #1876).
+        ``superseded_by``), ``forgotten`` and ``restored`` events —
+        keyset-paged. A soft delete logs ``forgotten`` only (v0.98.0+,
+        #1924), and every event of a memory that is forgotten now has no
+        ``summary`` (v0.96.0+, #1876). ``restored`` is an un-forget, by
+        :meth:`restore_memory` or a :meth:`rollback_session`: in the change
+        log from memory-cloud v0.208.0 (#3216), in the revision lane
+        (``session_id`` / ``by_me``) since v0.113.0, where a
+        :meth:`restore_memory` call lists it too from v0.208.0. A restore
+        stamps neither ``created_at`` nor ``updated_at``, so ``restored`` is
+        how a reader that saw ``forgotten`` learns the memory came back; the
+        ``forgotten`` event it reversed leaves the log.
         No ranking, no embedding, no Hebbian write. In a private context only
         the caller's own memories (and a linked account's) are listed.
 
@@ -3510,9 +3675,11 @@ class KaguraClient:
                 = UTC).
             until: Window end, exclusive (later than ``since``). Omit for now.
             kinds: Kinds to include, a non-empty subset of ``created``,
-                ``updated``, ``superseded``, ``forgotten`` — or, with
-                ``session_id`` / ``by_me``, of ``created``, ``updated``,
-                ``forgotten``, ``restored``. Omit for all.
+                ``updated``, ``superseded``, ``forgotten``, ``restored``
+                (``restored`` v0.208.0+; an older server refuses it here
+                with ``validation_error``) — or, with ``session_id`` /
+                ``by_me``, of ``created``, ``updated``, ``forgotten``,
+                ``restored``. Omit for all.
             cursor: ``next_cursor`` of the previous page.
             limit: Changes per page (server default 50, clamped to 1-100).
             session_id: Only that session's writes (a ``session_id`` a write
@@ -3952,6 +4119,18 @@ class KaguraClient:
         complete, further calls are refused (``already_rolled_back``) until
         new writes land.
 
+        From memory-cloud v0.209.0 (#3223) an un-forget counts against the
+        plan's memory limit, as :meth:`restore_memory` does. One the limit
+        has no room for stays deleted and is ``blocked``: listed in
+        ``summary.blocked_items`` and counted in the ``blocked`` block
+        (:class:`~kagura_memory.models.SessionRollbackBlocked`, also on a
+        dry run as a forecast), not skipped and not failed, and the rollback
+        is not completed. ``status == "blocked"`` means only that is left:
+        free space first (see ``blocked.remedies``), then make the same call.
+        Loop only while ``status == "in_progress"``; a ``blocked`` reply
+        called again before space is freed restores nothing. Before
+        v0.209.0 an un-forget was not checked against the limit.
+
         Args:
             context_id: Context UUID.
             session_id: The session whose writes to undo — the
@@ -3980,9 +4159,9 @@ class KaguraClient:
                 is not accessible.
             KaguraPartialSessionRollbackError: Some items failed this call;
                 every other item was handled and saved. ``session_summary``
-                lists the failures in ``errors``; ``totals``, ``rollback_id``
-                and ``remaining`` come with it. Call again with the same
-                arguments to retry the failed items.
+                lists the failures in ``errors``; ``totals``, ``rollback_id``,
+                ``remaining`` and ``blocked`` (v0.209.0+) come with it. Call
+                again with the same arguments to retry the failed items.
             KaguraError: ``no_writes_in_window``, ``already_rolled_back``,
                 ``permission_denied`` (below editor) or ``validation_error``
                 (e.g. a window wider than 7 days), in ``code``.
@@ -5788,6 +5967,7 @@ def _partial_session_rollback_error(result: dict[str, Any]) -> KaguraPartialSess
         totals=totals if isinstance(totals, dict) else None,
         rollback_id=_opt_int(result.get("rollback_id")),
         remaining=_opt_int(result.get("remaining")),
+        blocked=_validate_or_none(SessionRollbackBlocked, result.get("blocked")),
     )
     annotate_server_error(err, "partial_rollback", result)
     return err
@@ -5834,6 +6014,22 @@ def _checked_memory_ids(memory_ids: Any) -> list[str]:
             raise ValueError(f"memory_ids lists {parsed} more than once")
         seen.add(parsed)
     return ids
+
+
+def _checked_memory_id(memory_id: Any) -> str:
+    """One memory id the server would read as a UUID, as given.
+
+    Raises:
+        TypeError: ``memory_id`` is not a ``str``.
+        ValueError: It is not a UUID.
+    """
+    if not isinstance(memory_id, str):
+        raise TypeError(f"memory_id must be a str, got {type(memory_id).__name__}")
+    try:
+        uuid.UUID(memory_id)
+    except ValueError:
+        raise ValueError(f"memory_id is not a memory UUID: {memory_id!r}") from None
+    return memory_id
 
 
 def _checked_names(name: str, values: Any, limit: int) -> list[str]:

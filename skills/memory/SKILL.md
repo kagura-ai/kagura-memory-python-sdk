@@ -1,6 +1,6 @@
 ---
 name: memory
-description: Store and search memories with the `kagura` CLI — `kagura remember` (with `--tags`, `--details`, `--location`) and `kagura recall` (`--trusted-only`, `--rerank/--no-rerank`, `--verbosity`, `--full`, `--max-chars`), plus `reference`, `update-memory` and `forget` (`--ids` for several), and `bootstrap` / `changes` to open a session. Use when the user wants to save a fact, decision or note to Kagura Memory, or search what is already stored.
+description: Store and search memories with the `kagura` CLI — `kagura remember` (with `--tags`, `--details`, `--location`) and `kagura recall` (`--trusted-only`, `--rerank/--no-rerank`, `--verbosity`, `--full`, `--max-chars`), plus `reference`, `update-memory` and `forget` (`--ids` for several, `restore` to bring one back), and `bootstrap` / `changes` to open a session. Use when the user wants to save a fact, decision or note to Kagura Memory, or search what is already stored.
 ---
 
 # kagura memory — remember and recall
@@ -51,9 +51,11 @@ kagura update-memory -m <uuid> --add-tag status:done --remove-tag status:open --
 kagura forget -m <uuid>                                    # soft delete, one memory
 kagura forget --ids "<uuid>,<uuid>"                        # up to 50, one result row per id
 kagura forget -q "outdated test data" -k 5                 # bulk delete by search
+kagura restore <uuid>                                      # undo a forget, where the memory lives (server v0.208.0+)
 
 # session start and what changed (read-only, no search)
 kagura bootstrap --since 7d --format index --max-chars 5000
+kagura bootstrap --notices off                             # headless run (cron, CI): claims no notices (server v0.161.0+)
 kagura changes 2026-11-01T00:00:00Z --by-me
 ```
 
@@ -175,7 +177,15 @@ Search options:
   user before a `-q` bulk delete. `--ids` → `succeeded` and one row per id
   (`deleted`, `skipped`: not found or not yours, or `error`); resend only the
   ids whose `error` is `not_attempted`. When every id failed the command exits
-  1 and prints those rows on stderr.
+  1 and prints those rows on stderr. From memory-cloud 0.209.0 `context_id` /
+  `context_name` name the context the deleted memory was in (each `--ids` row
+  has its own; the top-level pair is null when they differ).
+- `restore` (memory-cloud 0.208.0+) → `restored`: `false` means the memory was
+  not deleted and nothing changed. It applies no default context: the memory
+  comes back in the context it lives in, named in the reply. Its graph edges do
+  not come back (`note`). `not_restorable` names a `reason` (for example
+  `merged_by_sleep`: undo that Sleep run instead); at the memory limit, free
+  space first.
 - `remember` / `update-memory` (memory-cloud 0.142.0+) may carry
   `plan_headroom`: a plan cap at 80 % (`warning`) or 95 % (`critical`) of its
   limit, with a `help` sentence. Relay a `critical` one to the user; it is

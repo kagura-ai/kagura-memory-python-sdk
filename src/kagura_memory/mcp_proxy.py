@@ -385,8 +385,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "Set ?profile= on the upstream URL: the tools tools/list shows (server "
-            "v0.73.0+). Without it memory-cloud 0.93.0+ lists 'core' (21 tools on 0.141.0); "
-            "'full' lists every tool (72); 'google' and its alias 'microsoft' (v0.158.0+) "
+            "v0.73.0+). Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.210.0); "
+            "'full' lists every tool (74); 'google' and its alias 'microsoft' (v0.158.0+) "
             "list 'core' without describe_tools and guide; 'write' (v0.195.0+) lists only "
             "remember, remember_batch, update_memory and forget. The server knows only these "
             "five (case-sensitive) and fails tools/list for any other name. A profile is a view, "
