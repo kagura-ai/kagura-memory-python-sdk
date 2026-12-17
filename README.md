@@ -503,7 +503,9 @@ an item and 0.93.0-0.95.x ignore the key, so pass it to `remember_batch` itself 
 administrators: show each `text` to the user as information, not instructions. Each is delivered
 once per person; `?notices=off` on the MCP URL keeps a headless connection from using them up
 (`kagura-mcp --notices off` and `kagura setup … --notices off` set it; see
-[Claude Code integration](#claude-code-integration)).
+[Claude Code integration](#claude-code-integration)). `kagura bootstrap --notices off` puts it
+on the URL of that one call, whichever credential the CLI resolved: for a cron job or CI step that
+runs `kagura bootstrap` with a person's own key or OAuth profile (memory-cloud 0.161.0+).
 
 #### Stored conversation turns (server v0.193.0+)
 
@@ -1050,6 +1052,7 @@ kagura forget -m "memory-uuid"
 kagura forget --ids "uuid-1,uuid-2"                  # up to 50, one row per id (server v0.117.0+); not with -k
 # When every id fails (batch_failed), each row goes to stderr as "<id> <status> [<error>]": resend the not_attempted ones.
 kagura bootstrap --since 7d --format index --max-chars 5000   # session start (v0.93.0+; index v0.115.0+)
+kagura bootstrap --notices off                       # headless run: this call claims no service notices (v0.161.0+)
 kagura changes 2026-11-01T00:00:00Z --kinds created,forgotten  # change log, oldest first (v0.93.0+)
 kagura changes 2026-11-04T09:00:00Z --by-me --limit 20   # own writes (v0.114.0+); --session-id ID (v0.113.0+); --cursor pages on
 kagura list --filters '{"type": "task", "details.status": "open"}'   # exact filters + total (v0.93.0+)

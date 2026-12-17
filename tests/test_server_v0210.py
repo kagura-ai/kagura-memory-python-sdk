@@ -20,12 +20,18 @@ forecast, an ``in_progress`` reply and the ``partial_rollback`` error too),
 ``summary.blocked`` / ``summary.blocked_items``, and ``status: "blocked"``
 once only freeing space lets a further call progress. Shaped like
 ``mcp_server/tools/session_rollback.py`` and ``services/session_rollback.py``.
+
+**kagura bootstrap --notices off** (#349, memory-cloud v0.161.0). The one CLI
+command that calls ``bootstrap`` itself puts ``?notices=off`` on the MCP URL of
+that call, whichever credential source resolved it, so a headless run does not
+use up a person's service notices. Nothing is stored.
 """
 
 from __future__ import annotations
 
 import inspect
 import json
+import json as _json
 import re
 from pathlib import Path
 from typing import Any
@@ -48,6 +54,7 @@ from kagura_memory import (
     SessionRollbackBlocked,
     SessionRollbackResult,
 )
+from kagura_memory._http import mcp_url_notices_off, mcp_url_with_query
 from kagura_memory.cli import main
 from kagura_memory.exceptions import KaguraResponseError
 
@@ -720,3 +727,137 @@ def test_cli_changes_kinds_help_lists_restored_in_the_change_log():
     text = " ".join(result.output.split())
     assert "created,updated,superseded,forgotten,restored" in text
     assert "v0.208.0" in text
+
+
+# ---------------------------------------------------------------------------
+# kagura bootstrap --notices off (#349, memory-cloud v0.161.0)
+# ---------------------------------------------------------------------------
+
+_BOOTSTRAP_REPLY = {"status": "success", "format": "full", "components": {}}
+
+
+@pytest.fixture
+def mcp_posts(monkeypatch) -> list[str]:
+    """Answer every MCP POST in-process and record the URL each one went to."""
+    urls: list[str] = []
+
+    async def fake_post(self, url, *, json=None, headers=None, **kwargs):  # noqa: A002
+        urls.append(str(url))
+        request = httpx.Request("POST", url)
+        if json.get("method") == "initialize":
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": json["id"], "result": {}},
+                headers={"mcp-session-id": "sess-1"},
+                request=request,
+            )
+        text = _json.dumps(_BOOTSTRAP_REPLY)
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": json["id"],
+                "result": {"content": [{"type": "text", "text": text}]},
+            },
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    return urls
+
+
+@pytest.fixture
+def no_credentials(tmp_path, monkeypatch, isolated_kagura_credentials):
+    """No env key, no OAuth profile, no .kagura.json in the cwd or the home."""
+    home = tmp_path / "home"
+    home.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(work)
+    return work
+
+
+def _bootstrap_urls(mcp_posts: list[str], *flags: str) -> list[str]:
+    mcp_posts.clear()
+    result = CliRunner().invoke(main, ["bootstrap", "-c", CTX, *flags])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["status"] == "success"
+    assert mcp_posts, "no MCP request was made"
+    return list(mcp_posts)
+
+
+def _assert_notices_off_only_with_the_flag(mcp_posts: list[str]) -> None:
+    plain = _bootstrap_urls(mcp_posts)
+    assert not any(mcp_url_notices_off(url) for url in plain)
+    off = _bootstrap_urls(mcp_posts, "--notices", "off")
+    assert off == [mcp_url_with_query(url, notices="off") for url in plain]
+    assert all(mcp_url_notices_off(url) for url in off)
+
+
+def test_cli_bootstrap_notices_off_with_an_env_api_key(no_credentials, monkeypatch, mcp_posts):
+    monkeypatch.setenv("KAGURA_API_KEY", "kagura_env")
+    monkeypatch.setenv("KAGURA_MCP_URL", "https://env.example.com/mcp?guardrails=off")
+    _assert_notices_off_only_with_the_flag(mcp_posts)
+    assert mcp_posts[0].startswith("https://env.example.com/mcp?guardrails=off&")
+
+
+def test_cli_bootstrap_notices_off_with_an_oauth_profile(no_credentials, mcp_posts):
+    import kagura_memory.auth.credentials as credentials
+
+    from .conftest import make_oauth_creds
+
+    creds_file = credentials.CredentialsFile()
+    creds_file.set_profile("default", make_oauth_creds(server="https://oauth.example.com"))
+    # isolated_kagura_credentials patched the path: read it from the module.
+    credentials.save_credentials_file(creds_file, credentials.DEFAULT_CREDENTIALS_PATH)
+    _assert_notices_off_only_with_the_flag(mcp_posts)
+
+
+def test_cli_bootstrap_notices_off_with_a_kagura_json(no_credentials, mcp_posts):
+    config = {
+        "api_key": "kagura_json",
+        "mcp_url": "https://json.example.com/mcp?notices=on&context=" + CTX,
+    }
+    (no_credentials / ".kagura.json").write_text(json.dumps(config), encoding="utf-8")
+    _assert_notices_off_only_with_the_flag(mcp_posts)
+    # The earlier value is replaced, never appended after it (the server reads the first).
+    assert all("notices=on" not in url for url in mcp_posts)
+    assert mcp_posts[0].startswith("https://json.example.com/mcp?")
+
+
+@pytest.mark.parametrize("value", ["OFF", " off "])
+def test_cli_bootstrap_notices_takes_off_in_any_case(no_credentials, monkeypatch, mcp_posts, value):
+    monkeypatch.setenv("KAGURA_API_KEY", "kagura_env")
+    monkeypatch.setenv("KAGURA_MCP_URL", "https://env.example.com/mcp")
+    urls = _bootstrap_urls(mcp_posts, "--notices", value)
+    assert all(url.endswith("?notices=off") for url in urls)
+
+
+@pytest.mark.parametrize("value", ["on", "", "of"])
+def test_cli_bootstrap_notices_refuses_another_value_before_any_request(
+    no_credentials, monkeypatch, mcp_posts, value
+):
+    monkeypatch.setenv("KAGURA_API_KEY", "kagura_env")
+    result = CliRunner().invoke(main, ["bootstrap", "-c", CTX, "--notices", value])
+    assert result.exit_code == 2
+    assert "notices must be 'off'" in result.output
+    assert mcp_posts == []
+
+
+def test_cli_bootstrap_notices_help_names_the_floor_and_headless_use():
+    result = CliRunner().invoke(main, ["bootstrap", "--help"])
+    text = " ".join(result.output.split())
+    assert "--notices" in text
+    assert "v0.161.0" in text
+    assert "headless" in text
+
+
+def test_cli_bootstrap_notices_applies_to_that_call_only(no_credentials, monkeypatch, mcp_posts):
+    """Nothing is stored: .kagura.json is unchanged and the next call has notices on."""
+    config = {"api_key": "kagura_json", "mcp_url": "https://json.example.com/mcp"}
+    path = no_credentials / ".kagura.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    _bootstrap_urls(mcp_posts, "--notices", "off")
+    assert json.loads(path.read_text(encoding="utf-8")) == config
+    assert not any(mcp_url_notices_off(url) for url in _bootstrap_urls(mcp_posts))

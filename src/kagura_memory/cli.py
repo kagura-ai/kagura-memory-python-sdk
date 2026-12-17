@@ -21,6 +21,7 @@ from ._auth import (
 )
 from ._guardrail_export import write_guardrail_block
 from ._http import (
+    mcp_url_with_query,
     normalize_add_tools,
     normalize_guardrails,
     normalize_notices,
@@ -352,6 +353,20 @@ def _cli_error_message(e: BaseException, message: str | None = None) -> str:
     return "\n".join(lines)
 
 
+def _notices_option(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
+    """``--notices off``; None when absent.
+
+    memory-cloud reads only ``off`` (trimmed, any case) and ignores any other
+    value, so anything else is refused here instead.
+    """
+    if value is None:
+        return None
+    try:
+        return normalize_notices(value)
+    except ValueError as e:
+        raise click.BadParameter(str(e)) from None
+
+
 def _run_client_command(
     operation: Callable[[KaguraClient, str], Awaitable[dict[str, Any]]],
     context_id: str | None,
@@ -359,6 +374,7 @@ def _run_client_command(
     needs_context: bool = True,
     footer: Callable[[dict[str, Any]], str | None] | None = None,
     render: Callable[[dict[str, Any]], str] | None = None,
+    notices: str | None = None,
 ) -> None:
     """
     Execute a client operation with standard boilerplate.
@@ -371,7 +387,9 @@ def _run_client_command(
 
     ``footer`` builds an optional line from the result, printed on stderr
     after the JSON so stdout stays parseable. ``render`` replaces the JSON
-    on stdout with its text (a table).
+    on stdout with its text (a table). ``notices`` (``"off"``) puts
+    ``?notices=off`` on the MCP URL of this one call, whichever credential
+    source resolved it (#349); nothing is stored.
     """
     try:
         config = load_config()
@@ -382,6 +400,8 @@ def _run_client_command(
             api_key=config.get("api_key") or None,
             mcp_url=config.get("mcp_url") or None,
         )
+        if notices is not None:
+            client.mcp_url = mcp_url_with_query(client.mcp_url, notices=notices)
 
         async def _run() -> dict[str, Any]:
             async with client:
@@ -1258,7 +1278,17 @@ def reference(context_id, memory_id):
     help="Response budget in characters, 2000-100000 (below 10000 needs server v0.115.0+; "
     "default 20000)",
 )
-def bootstrap(context_id, since, include, reply_format, max_chars):
+@click.option(
+    "--notices",
+    metavar="off",
+    callback=_notices_option,
+    help="off: this call's reply carries no service notices (server v0.161.0+), for a "
+    "headless run (cron, CI) with a person's own credential, which would otherwise use up "
+    "that person's notices: each is delivered once per person. Adds ?notices=off to the MCP "
+    "URL of this call only, whatever the credential source; nothing is stored. 'off' is the "
+    "only value; without it notices stay on.",
+)
+def bootstrap(context_id, since, include, reply_format, max_chars, notices):
     """
     Open a session on one context in one call (server v0.93.0+).
 
@@ -1272,6 +1302,7 @@ def bootstrap(context_id, since, include, reply_format, max_chars):
       kagura bootstrap
       kagura bootstrap --since 7d --format index --max-chars 5000
       kagura bootstrap -c dev --include pinned,changes --since 2026-11-01
+      kagura bootstrap --notices off   # headless: leave the person's notices unread
     """
     lanes: Any = _parse_tags(include)  # the client checks the lane names
 
@@ -1281,7 +1312,7 @@ def bootstrap(context_id, since, include, reply_format, max_chars):
         )
         return result.model_dump(mode="json", by_alias=True)
 
-    _run_client_command(op, context_id)
+    _run_client_command(op, context_id, notices=notices)
 
 
 @main.command(name="changes")
@@ -2841,20 +2872,6 @@ def _default_context_option(ctx, param, value: str | None) -> str | None:
         return None
     try:
         return normalize_uuid(value.strip(), label="--context")
-    except ValueError as e:
-        raise click.BadParameter(str(e)) from None
-
-
-def _notices_option(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
-    """``--notices off``; None when absent.
-
-    memory-cloud reads only ``off`` (trimmed, any case) and ignores any other
-    value, so anything else is refused here instead.
-    """
-    if value is None:
-        return None
-    try:
-        return normalize_notices(value)
     except ValueError as e:
         raise click.BadParameter(str(e)) from None
 
