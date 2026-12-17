@@ -3073,8 +3073,11 @@ class SessionRollbackItem(BaseModel):
     ``deleted_by_other``, ``resource_row``, ``not_permitted`` (v0.134.0+,
     #2432), ``prior_erased``, ``already_forgotten``, and from v0.193.0
     (#3091) ``turn_not_private`` / ``turn_pool_full`` for a stored
-    conversation turn left deleted, ...). ``fields`` are the
-    fields a ``restore`` puts back. Plain ``str`` throughout.
+    conversation turn left deleted, ...), or from v0.209.0 (#3223)
+    ``blocked`` with ``cause == "memory_limit"``: an un-forget the plan's
+    memory limit has no room for (see :class:`SessionRollbackBlocked`).
+    ``fields`` are the fields a ``restore`` puts back. Plain ``str``
+    throughout.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3088,11 +3091,16 @@ class SessionRollbackItem(BaseModel):
 
 
 class SessionRollbackSummary(BaseModel):
-    """What one ``rollback_session`` call reversed, skipped and failed.
+    """What one ``rollback_session`` call reversed, skipped, blocked and failed.
 
     ``skipped_items`` are ``{memory_id, kind, cause}`` dicts and ``errors``
-    one line per failed item (with its correlation id). Counters a newer
-    server adds stay in ``model_extra``.
+    one line per failed item (with its correlation id). ``blocked`` counts
+    the un-forgets the plan's memory limit kept back in this call and
+    ``blocked_items`` lists them as ``{memory_id, kind, cause}`` dicts
+    (``cause`` ``"memory_limit"``; memory-cloud v0.209.0+, #3223; ``0`` /
+    ``[]`` from an older server). A blocked item is counted again by every
+    call until it fits, so the server leaves it out of ``totals``. Counters a
+    newer server adds stay in ``model_extra``.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3105,7 +3113,36 @@ class SessionRollbackSummary(BaseModel):
     chunks_requeued: int = 0
     points_requeued: int = 0
     skipped_items: list[dict[str, Any]] = Field(default_factory=list)
+    blocked: int = 0
+    blocked_items: list[dict[str, Any]] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+
+
+class SessionRollbackBlocked(BaseModel):
+    """The ``blocked`` block of ``rollback_session`` (memory-cloud v0.209.0+, #3223).
+
+    Un-forgets the plan's memory limit has no room for stay deleted: they
+    are neither skipped nor failed, their events stay unhandled and the
+    rollback is not completed. Free space first (``remedies``: ``cleanup``,
+    then ``upgrade`` where billing offers one, a plain ``list[str]``), then
+    send the same call again; a call before that restores none of them.
+
+    Attributes:
+        cause: ``"memory_limit"`` (a plain ``str``).
+        count: How many un-forgets were kept back (on a dry run: would be).
+        current: Live memories counted against the limit (on a dry run,
+            before the rollback); ``None`` when the server did not send it.
+        limit: The workspace's effective memory limit, or ``None``.
+        remedies: What frees room, as on a memory cap refusal.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    cause: str
+    count: int
+    current: int | None = None
+    limit: int | None = None
+    remedies: list[str] = Field(default_factory=list)
 
 
 class SessionRollbackResult(_ContextEcho):
@@ -3114,8 +3151,16 @@ class SessionRollbackResult(_ContextEcho):
     ``status`` is ``dry_run`` (``plan`` counts per action and ``items`` lists
     up to 100 planned memories, ``items_truncated`` past that), or after a
     real run ``rolled_back`` / ``in_progress`` (``remaining`` events left:
-    call again with the same arguments), with ``summary`` for this call and
-    ``totals`` for every call of the rollback so far. The mode echo is
+    call again with the same arguments) / ``blocked`` (memory-cloud
+    v0.209.0+, #3223: only un-forgets the plan's memory limit has no room
+    for are left, so free space first, then send the same call; calling
+    again before that changes nothing), with ``summary`` for this call and
+    ``totals`` for every call of the rollback so far. Loop on
+    ``in_progress`` only. ``blocked`` (a :class:`SessionRollbackBlocked`)
+    comes whenever an un-forget was kept back: on ``status == "blocked"``,
+    on an ``in_progress`` reply while other work remains, and on a dry run
+    as a forecast (``plan["blocked"]``, items with ``action == "blocked"``);
+    ``None`` otherwise and from an older server. The mode echo is
     ``session_id``, or the effective ``since`` / ``until`` of a window
     (v0.114.0+, #2121); ``until_from == "unfinished_rollback"`` says the
     ``until`` is an earlier call's. Plain ``str`` statuses.
@@ -3138,6 +3183,7 @@ class SessionRollbackResult(_ContextEcho):
     rollback_status: str | None = None
     summary: SessionRollbackSummary | None = None
     totals: dict[str, Any] | None = None
+    blocked: SessionRollbackBlocked | None = None
     help: str | None = None
 
 

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .models import RollbackSummary, SessionRollbackSummary
+    from .models import RollbackSummary, SessionRollbackBlocked, SessionRollbackSummary
 
 
 def _exc_message(e: BaseException) -> str:
@@ -637,6 +637,10 @@ class KaguraPartialSessionRollbackError(KaguraError):
         rollback_id: The rollback record's id, or ``None``.
         remaining: Events still to handle (the failed items' included), or
             ``None`` when the server did not say.
+        blocked: The un-forgets the plan's memory limit kept back in this
+            call (memory-cloud v0.209.0+, #3223), or ``None`` when there were
+            none or the block did not parse. They stay deleted until space
+            is freed; the retry with the same arguments then restores them.
     """
 
     def __init__(
@@ -647,12 +651,14 @@ class KaguraPartialSessionRollbackError(KaguraError):
         totals: dict[str, Any] | None = None,
         rollback_id: int | None = None,
         remaining: int | None = None,
+        blocked: SessionRollbackBlocked | None = None,
     ):
         super().__init__(message)
         self.session_summary = session_summary
         self.totals = totals
         self.rollback_id = rollback_id
         self.remaining = remaining
+        self.blocked = blocked
 
 
 class KaguraIntegrityError(KaguraError):

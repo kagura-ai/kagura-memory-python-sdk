@@ -11,6 +11,15 @@ restored where it lives and the reply names that context. ``restored: false``
 The replies below are shaped like memory-cloud v0.210.0's
 ``mcp_server/tools/memory.py::handle_restore_memory`` and
 ``services/memory_restore.py``.
+
+**rollback_session ``blocked``** (v0.209.0, memory-cloud#3223). An un-forget
+the plan's memory limit has no room for stays deleted and is ``blocked``: not
+a skip, not a failure, and the rollback is not completed. The reply carries a
+``blocked`` block ``{cause, count, current, limit, remedies}`` (on a dry run's
+forecast, an ``in_progress`` reply and the ``partial_rollback`` error too),
+``summary.blocked`` / ``summary.blocked_items``, and ``status: "blocked"``
+once only freeing space lets a further call progress. Shaped like
+``mcp_server/tools/session_rollback.py`` and ``services/session_rollback.py``.
 """
 
 from __future__ import annotations
@@ -27,8 +36,11 @@ from kagura_memory import (
     KaguraClient,
     KaguraError,
     KaguraNotFoundError,
+    KaguraPartialSessionRollbackError,
     KaguraQuotaError,
     RestoreMemoryResult,
+    SessionRollbackBlocked,
+    SessionRollbackResult,
 )
 from kagura_memory.cli import main
 from kagura_memory.exceptions import KaguraResponseError
@@ -364,3 +376,182 @@ def test_cli_restore_help_names_the_floor_and_no_default_context():
 def test_cli_forget_help_points_to_restore():
     result = CliRunner().invoke(main, ["forget", "--help"])
     assert "kagura restore" in " ".join(result.output.split())
+
+
+# ---------------------------------------------------------------------------
+# rollback_session: blocked
+# ---------------------------------------------------------------------------
+
+BLOCKED_BLOCK: dict[str, Any] = {
+    "cause": "memory_limit",
+    "count": 2,
+    "current": 1000,
+    "limit": 1000,
+    "remedies": ["cleanup", "upgrade"],
+}
+BLOCKED_ITEMS = [
+    {"memory_id": MEM_A, "kind": "forgotten", "cause": "memory_limit"},
+    {"memory_id": MEM_B, "kind": "forgotten", "cause": "memory_limit"},
+]
+
+
+def _summary(**counts: Any) -> dict[str, Any]:
+    return {
+        "forgotten": 0,
+        "restored": 0,
+        "updated_restored": 0,
+        "skipped": 0,
+        "failed": 0,
+        "chunks_requeued": 0,
+        "points_requeued": 0,
+        "skipped_items": [],
+        "blocked": 0,
+        "blocked_items": [],
+        "errors": [],
+        **counts,
+    }
+
+
+BLOCKED_REPLY: dict[str, Any] = {
+    "status": "blocked",
+    "dry_run": False,
+    "rollback_status": "in_progress",
+    "summary": _summary(blocked=2, blocked_items=BLOCKED_ITEMS),
+    "totals": {"forgotten": 1, "restored": 0, "calls": 2},
+    "blocked": BLOCKED_BLOCK,
+    "session_id": "sess-1",
+    "events": 0,
+    "remaining": 2,
+    "rollback_id": 7,
+    "context_id": CTX,
+    "context_name": "dev",
+    "help": "2 forgotten memories were not restored: the workspace is at its memory limit "
+    "(1000/1000). Free space first. Then call rollback_session again; calling before that "
+    "restores none of them.",
+}
+
+
+@pytest.mark.asyncio
+async def test_rollback_session_blocked_reply_parses_the_block_and_the_summary():
+    result, _ = await _call(
+        BLOCKED_REPLY, "rollback_session", CTX, session_id="sess-1", dry_run=False
+    )
+    assert isinstance(result, SessionRollbackResult)
+    assert result.status == "blocked" and result.rollback_status == "in_progress"
+    assert isinstance(result.blocked, SessionRollbackBlocked)
+    assert result.blocked.cause == "memory_limit"
+    assert result.blocked.count == 2
+    assert result.blocked.current == 1000 and result.blocked.limit == 1000
+    assert result.blocked.remedies == ["cleanup", "upgrade"]
+    assert result.summary is not None
+    assert result.summary.blocked == 2
+    assert result.summary.blocked_items == BLOCKED_ITEMS
+    assert result.remaining == 2 and result.help is not None
+
+
+@pytest.mark.asyncio
+async def test_rollback_session_in_progress_reply_can_carry_the_block():
+    """Other work remains: in_progress (call again now) with the block beside it."""
+    reply = {
+        **BLOCKED_REPLY,
+        "status": "in_progress",
+        "events": 500,
+        "remaining": 40,
+        "blocked": {**BLOCKED_BLOCK, "count": 1},
+    }
+    result, _ = await _call(reply, "rollback_session", CTX, session_id="sess-1", dry_run=False)
+    assert result.status == "in_progress"
+    assert result.blocked is not None and result.blocked.count == 1
+
+
+@pytest.mark.asyncio
+async def test_rollback_session_dry_run_forecasts_blocked_items():
+    reply = {
+        "status": "dry_run",
+        "dry_run": True,
+        "plan": {"forget": 0, "restore": 0, "unforget": 1, "skip": 0, "blocked": 2},
+        "items": [
+            {"memory_id": MEM_A, "kind": "forgotten", "action": "blocked", "cause": "memory_limit"},
+            {"memory_id": MEM_B, "kind": "forgotten", "action": "unforget", "unforget": True},
+        ],
+        "blocked": {**BLOCKED_BLOCK, "current": 999},
+        "session_id": "sess-1",
+        "events": 3,
+        "remaining": 3,
+        "context_id": CTX,
+        "context_name": "dev",
+        "help": "2 forgotten memories would not be restored.",
+    }
+    result, (_, arguments) = await _call(reply, "rollback_session", CTX, session_id="sess-1")
+    assert arguments["dry_run"] is True
+    assert result.plan == {"forget": 0, "restore": 0, "unforget": 1, "skip": 0, "blocked": 2}
+    assert result.items[0].action == "blocked" and result.items[0].cause == "memory_limit"
+    assert result.blocked is not None and result.blocked.current == 999
+
+
+@pytest.mark.asyncio
+async def test_rollback_session_without_a_block_reads_none_and_zero():
+    reply = {
+        "status": "rolled_back",
+        "dry_run": False,
+        "rollback_status": "completed",
+        "summary": {"forgotten": 1, "restored": 0, "skipped": 0, "failed": 0},
+        "session_id": "sess-1",
+        "events": 1,
+        "remaining": 0,
+    }
+    result, _ = await _call(reply, "rollback_session", CTX, session_id="sess-1", dry_run=False)
+    assert result.blocked is None
+    assert result.summary is not None
+    assert result.summary.blocked == 0 and result.summary.blocked_items == []
+
+
+def test_blocked_block_tolerates_missing_numbers_and_new_keys():
+    """A refusal without figures sends null current/limit; a newer key is kept."""
+    block = SessionRollbackBlocked.model_validate(
+        {"cause": "memory_limit", "count": 1, "current": None, "limit": None, "extra_key": 1}
+    )
+    assert block.current is None and block.limit is None and block.remedies == []
+    assert block.model_extra == {"extra_key": 1}
+
+
+@pytest.mark.asyncio
+async def test_partial_rollback_error_carries_the_block():
+    reply = {
+        "status": "error",
+        "error": "partial_rollback",
+        "message": "Rollback finished this call with 1 failed item(s); summary shows what was "
+        "reversed.",
+        "retryable": True,
+        "rollback_status": "partial",
+        "summary": _summary(forgotten=3, failed=1, blocked=2, blocked_items=BLOCKED_ITEMS),
+        "totals": {"forgotten": 3, "calls": 1},
+        "blocked": BLOCKED_BLOCK,
+        "session_id": "sess-1",
+        "events": 4,
+        "remaining": 3,
+        "rollback_id": 7,
+    }
+    err = await _raised(reply, "rollback_session", CTX, session_id="sess-1", dry_run=False)
+    assert isinstance(err, KaguraPartialSessionRollbackError)
+    assert isinstance(err.blocked, SessionRollbackBlocked)
+    assert err.blocked.count == 2
+    assert err.session_summary is not None and err.session_summary.blocked == 2
+    assert err.remaining == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block", [None, "not-a-block", {"cause": "memory_limit"}])
+async def test_partial_rollback_error_without_a_readable_block_reads_none(block):
+    reply = {
+        "status": "error",
+        "error": "partial_rollback",
+        "message": "Rollback finished this call with 1 failed item(s).",
+        "summary": _summary(failed=1),
+        "remaining": 1,
+    }
+    if block is not None:
+        reply["blocked"] = block
+    err = await _raised(reply, "rollback_session", CTX, session_id="sess-1", dry_run=False)
+    assert isinstance(err, KaguraPartialSessionRollbackError)
+    assert err.blocked is None

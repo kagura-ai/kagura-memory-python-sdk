@@ -90,6 +90,7 @@ from .models import (
     RollbackResult,
     RollbackSummary,
     ServerInfo,
+    SessionRollbackBlocked,
     SessionRollbackResult,
     SessionRollbackSummary,
     SleepReport,
@@ -4028,6 +4029,18 @@ class KaguraClient:
         complete, further calls are refused (``already_rolled_back``) until
         new writes land.
 
+        From memory-cloud v0.209.0 (#3223) an un-forget counts against the
+        plan's memory limit, as :meth:`restore_memory` does. One the limit
+        has no room for stays deleted and is ``blocked``: listed in
+        ``summary.blocked_items`` and counted in the ``blocked`` block
+        (:class:`~kagura_memory.models.SessionRollbackBlocked`, also on a
+        dry run as a forecast), not skipped and not failed, and the rollback
+        is not completed. ``status == "blocked"`` means only that is left:
+        free space first (``blocked.remedies``), then send the same call.
+        Loop only while ``status == "in_progress"``; a ``blocked`` reply
+        called again before space is freed restores nothing. Before
+        v0.209.0 an un-forget was not checked against the limit.
+
         Args:
             context_id: Context UUID.
             session_id: The session whose writes to undo — the
@@ -4056,9 +4069,9 @@ class KaguraClient:
                 is not accessible.
             KaguraPartialSessionRollbackError: Some items failed this call;
                 every other item was handled and saved. ``session_summary``
-                lists the failures in ``errors``; ``totals``, ``rollback_id``
-                and ``remaining`` come with it. Call again with the same
-                arguments to retry the failed items.
+                lists the failures in ``errors``; ``totals``, ``rollback_id``,
+                ``remaining`` and ``blocked`` (v0.209.0+) come with it. Call
+                again with the same arguments to retry the failed items.
             KaguraError: ``no_writes_in_window``, ``already_rolled_back``,
                 ``permission_denied`` (below editor) or ``validation_error``
                 (e.g. a window wider than 7 days), in ``code``.
@@ -5864,6 +5877,7 @@ def _partial_session_rollback_error(result: dict[str, Any]) -> KaguraPartialSess
         totals=totals if isinstance(totals, dict) else None,
         rollback_id=_opt_int(result.get("rollback_id")),
         remaining=_opt_int(result.get("remaining")),
+        blocked=_validate_or_none(SessionRollbackBlocked, result.get("blocked")),
     )
     annotate_server_error(err, "partial_rollback", result)
     return err
