@@ -347,8 +347,8 @@ class KaguraClient:
                 ``?tools=a,b`` (v0.73.0+) and ``?add_tools=a,b`` (v0.129.0+)
                 choose what ``tools/list`` (:meth:`get_tool_definitions`)
                 returns: a bare URL lists the ``core`` profile on
-                memory-cloud 0.93.0+ (21 tools on 0.141.0, memory-cloud#1849)
-                and ``?profile=full`` every tool (72). A profile is a view,
+                memory-cloud 0.93.0+ (22 tools on 0.210.0, memory-cloud#1849)
+                and ``?profile=full`` every tool (74). A profile is a view,
                 not an authorization boundary — ``tools/call`` reaches an
                 unlisted tool, so the methods here keep working on a
                 ``core`` or ``full`` URL — except that :meth:`recall`'s
@@ -804,6 +804,16 @@ class KaguraClient:
                 payload that the server should store as-is. Reserved keys the
                 server validates: ``location``, ``trigger`` (``type="time"``)
                 and ``tool_trigger`` (see ``tool_trigger`` below).
+                ``event_phrase`` (memory-cloud v0.152.0+) is a relative date
+                as the material states it ("last weekend", "two weeks ago"),
+                which the server resolves into ``event_start`` /
+                ``event_end`` against ``observed_at``; from v0.208.0 (#3213)
+                Japanese phrases resolve too (きのう, 先週の土曜日, 来週末,
+                三日前, 2か月後; weeks start on Monday, ambiguous phrases stay
+                unresolved), and a resolved phrase in either language
+                replaces the ``event_start`` / ``event_end`` sent with it.
+                With a relative phrase pass ``observed_at`` as a date alone:
+                the phrase is counted from its UTC day.
             context: Open-ended context metadata JSON. Less structured than
                 ``details``; useful for free-form provenance hints.
             delivery_mode: When the memory is surfaced. ``"on_recall"``
@@ -899,6 +909,20 @@ class KaguraClient:
             ``store_turns_off`` for a ``type="conversation"`` write stored as
             an ordinary memory; from v0.195.0 that write is refused instead
             (:class:`~kagura_memory.exceptions.KaguraStoreTurnsOffError`).
+            From v0.207.0 (#3210) a ``supersedes`` write may add
+            ``supersede_sibling`` entries (at most five): other memories that
+            still read as current for the fact just replaced, each with the
+            call that resolves it; nothing is replaced automatically. From
+            v0.208.0 (#3218) ``observed_at_no_offset`` says a time without
+            an offset was read as UTC, and ``supersedes_shorter`` asks
+            whether a replacement under half the length of a long memory
+            restated everything that still holds. From v0.209.0 (#3229)
+            ``event_unresolved`` says what to send when a
+            ``details.event_phrase`` did not resolve. From v0.207.0 (#3215)
+            and v0.209.0 (#3227) a kana or CJK character counts as two for
+            ``summary_short`` / ``summary_long``, and a mostly Japanese or
+            Chinese summary draws ``summary_short`` only under about 20
+            characters.
             The set is
             open: a newer server may add codes, so branch on the ones you
             know and show the ``hint`` of any other. The memory is stored
@@ -1286,7 +1310,33 @@ class KaguraClient:
               ``update_memory(accept_supersede_candidate=True)`` would go
               through — as :meth:`reference` has since v0.137.0 (#2427); see
               :meth:`reference` for the reasons. It is absent on an older
-              server and where the server could not evaluate it.
+              server and where the server could not evaluate it. From
+              memory-cloud v0.207.0 (#3210) a candidate that another live
+              memory already supersedes also carries
+              ``target_superseded_by``, the current memory (the head of the
+              chain of ``supersedes`` edges from the candidate, set only when
+              the caller may see it); compare this memory with that one,
+              not with the candidate. When that head is this memory itself,
+              the candidate carries ``already_current`` (``True``) instead: this
+              memory is the current version, and the suggestion can be
+              ignored or dismissed. Both are absent otherwise, and an accept
+              of such a candidate is refused (``target_superseded``, see
+              :meth:`update_memory`).
+            - ``also_current`` (memory-cloud v0.208.0+, #3217; ``dates`` and
+              ``own_date`` v0.209.0+, #3228): on a row that heads its chain
+              of ``supersedes`` edges when another memory also reads as
+              current for the fact it replaced (a fact replaced twice).
+              ``{memory_ids, dates, own_date, hint}``: up to 5 other heads
+              the caller may see, newest first; ``dates`` gives each one's
+              ``observed_at`` as stored, else its ``created_at`` (UTC), in the
+              same order, and ``own_date`` this row's date read the same way
+              (a ``"minimal"`` row has no ``created_at``); ``hint`` names the
+              next step. One is stale: ``create_edge(source_id=<right one>,
+              target_id=<stale one>, edge_type="supersedes")``, usually the
+              later date wins; both are right: a ``related_to`` edge between
+              them ends the mark. Nothing is changed for the caller. Not on
+              ``user_facts`` rows or a superseded ``include_superseded`` row.
+              Rows stay dicts: read it with ``.get("also_current")``.
 
         Since memory-cloud v0.78.0 (#1683) ``tools/list`` annotates ``recall``
         as not read-only and destructive: recall's Hebbian learning reweights
@@ -2435,8 +2485,8 @@ class KaguraClient:
         workspace answers as without the argument.
 
         Returns:
-            The envelope ``{status, contexts, count, total, limit, can_create,
-            has_more, next_cursor, hint?}``:
+            The envelope ``{status, contexts, count, matched?, total, limit,
+            can_create, has_more, next_cursor, hint?}``:
 
             - ``contexts``: the items described above.
             - ``count``: from memory-cloud v0.170.0 (#2891), the number of
@@ -2447,6 +2497,10 @@ class KaguraClient:
               was the number the caller can see. Either way it is counted
               before ``name_contains`` and is the same on every page. ``0``
               when the access lookup failed.
+            - ``matched``: with ``name_contains``, the number of contexts
+              the filter matches across every page (memory-cloud v0.207.0+,
+              #3211); absent without a filter and from an older server (read
+              it with ``result.get("matched")``).
             - ``total``: contexts in this response (v0.73.0+). ``0`` on no
               match is still a success.
             - ``has_more`` / ``next_cursor``: whether more contexts follow
@@ -2734,9 +2788,9 @@ class KaguraClient:
         including tool names, descriptions, and parameter schemas.
 
         The list is the view the MCP URL's query selects, not every tool: on
-        memory-cloud 0.93.0+ a bare URL lists the ``core`` profile (21 tools
-        on 0.141.0, memory-cloud#1849), ``?profile=full`` lists all of them
-        (72), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
+        memory-cloud 0.93.0+ a bare URL lists the ``core`` profile (22 tools
+        on 0.210.0, memory-cloud#1849), ``?profile=full`` lists all of them
+        (74), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
         memory-cloud#2354) and ``?tools=a,b`` is an allowlist. A profile is
         a view, not an authorization boundary: a tool left out of the list
         stays callable, so every method of this client works whatever it
@@ -2865,6 +2919,12 @@ class KaguraClient:
             carrier's author, the account the accept writes under, so a
             linked caller's own different edge no longer reports it.
             Accept it with ``update_memory(accept_supersede_candidate=True)``.
+            From v0.207.0 (#3210) the candidate also carries
+            ``target_superseded_by`` (another memory already supersedes the
+            candidate: the current one) or ``already_current`` (``True``: this
+            memory already replaces it through later links) as on
+            :meth:`recall`; the accept is then refused
+            (``target_superseded``).
 
         A call without an offset counts as a read in the memory's access
         stats; a continuation counts only when it is the session's first read
@@ -3043,7 +3103,13 @@ class KaguraClient:
                 (v0.137.0+) or on the :meth:`recall` row (v0.142.0+, #2508):
                 it says whether the accept would be refused, and from v0.142.0
                 (#2614) reports that guardrail gate as the ``not_writable``
-                reason. Sent only when ``True``. Keyword-only.
+                reason. Sent only when ``True``. Keyword-only. From
+                memory-cloud v0.207.0 (#3210) a candidate another memory
+                already supersedes is refused with ``target_superseded``
+                (``details`` names ``target_superseded_by``, or carries
+                ``already_current``; nothing written), and one another write
+                holds with the retryable ``supersede_target_busy`` (send the
+                same call again in a moment).
             verbose: ``True`` asks for ``persistence.detail`` (memory-cloud
                 v0.93.0+, #1851). Sent only when ``True``. Keyword-only.
 
@@ -3112,7 +3178,13 @@ class KaguraClient:
                 by this memory's author already links the pair (the accept
                 writes under that author; ``details["existing_edge"]``;
                 nothing written). This error code is not the ``acceptance``
-                reason of the same name, which predicts it.
+                reason of the same name, which predicts it. From v0.207.0
+                (#3210) an accept answers ``code == "target_superseded"``
+                when another memory already supersedes the candidate
+                (``details["target_superseded_by"]``, or
+                ``details["already_current"]``; nothing written) and the
+                retryable ``code == "supersede_target_busy"`` while another
+                write holds it (``retryable`` is ``True``).
         """
         if not memory_id and not external_id:
             raise ValueError("Provide exactly one of memory_id or external_id")
@@ -3583,9 +3655,17 @@ class KaguraClient:
         Calls the ``changes_since`` MCP tool (memory-cloud v0.93.0+, #1852): a
         deterministic memory-level change log — ``created``, ``updated``
         (Sleep maintenance included), ``superseded`` (with
-        ``superseded_by``) and ``forgotten`` events — keyset-paged. A soft
-        delete logs ``forgotten`` only (v0.98.0+, #1924), and every event of
-        a memory that is forgotten now has no ``summary`` (v0.96.0+, #1876).
+        ``superseded_by``), ``forgotten`` and ``restored`` events —
+        keyset-paged. A soft delete logs ``forgotten`` only (v0.98.0+,
+        #1924), and every event of a memory that is forgotten now has no
+        ``summary`` (v0.96.0+, #1876). ``restored`` is an un-forget, by
+        :meth:`restore_memory` or a :meth:`rollback_session`: in the change
+        log from memory-cloud v0.208.0 (#3216), in the revision lane
+        (``session_id`` / ``by_me``) since v0.113.0, where a
+        :meth:`restore_memory` call lists it too from v0.208.0. A restore
+        stamps neither ``created_at`` nor ``updated_at``, so ``restored`` is
+        how a reader that saw ``forgotten`` learns the memory came back; the
+        ``forgotten`` event it reversed leaves the log.
         No ranking, no embedding, no Hebbian write. In a private context only
         the caller's own memories (and a linked account's) are listed.
 
@@ -3595,9 +3675,11 @@ class KaguraClient:
                 = UTC).
             until: Window end, exclusive (later than ``since``). Omit for now.
             kinds: Kinds to include, a non-empty subset of ``created``,
-                ``updated``, ``superseded``, ``forgotten`` — or, with
-                ``session_id`` / ``by_me``, of ``created``, ``updated``,
-                ``forgotten``, ``restored``. Omit for all.
+                ``updated``, ``superseded``, ``forgotten``, ``restored``
+                (``restored`` v0.208.0+; an older server refuses it here
+                with ``validation_error``) — or, with ``session_id`` /
+                ``by_me``, of ``created``, ``updated``, ``forgotten``,
+                ``restored``. Omit for all.
             cursor: ``next_cursor`` of the previous page.
             limit: Changes per page (server default 50, clamped to 1-100).
             session_id: Only that session's writes (a ``session_id`` a write

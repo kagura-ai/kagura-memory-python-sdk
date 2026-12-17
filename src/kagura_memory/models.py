@@ -2443,9 +2443,12 @@ class _ContextEcho(BaseModel):
 class ChangeEvent(BaseModel):
     """One row of the change log — ``changes_since`` and ``bootstrap``'s ``changes`` lane.
 
-    ``kind`` is ``created``, ``updated``, ``superseded`` or ``forgotten``
-    (``restored`` too in the revision lane: ``changes_since(session_id=)`` or
-    ``by_me=True``), a plain ``str``. ``summary`` is ``None`` for every event
+    ``kind`` is ``created``, ``updated``, ``superseded``, ``forgotten`` or
+    ``restored``, a plain ``str``. ``restored`` is an un-forget by
+    ``restore_memory`` or ``rollback_session``: in the change log (and so in
+    ``bootstrap``'s lane) from memory-cloud v0.208.0 (#3216), in the
+    revision lane (``changes_since(session_id=)`` or ``by_me=True``) since
+    v0.113.0. ``summary`` is ``None`` for every event
     of a memory that is forgotten now (memory-cloud v0.96.0+, #1876).
     ``superseded_by`` is the newer memory, on ``superseded`` events only. In a
     ``bootstrap(format="index")`` reply ``summary`` is cut to 80 characters

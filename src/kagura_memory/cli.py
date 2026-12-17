@@ -1290,8 +1290,9 @@ def bootstrap(context_id, since, include, reply_format, max_chars):
 @click.option("--until", help="Window end, exclusive (ISO 8601; default: now)")
 @click.option(
     "--kinds",
-    help="Comma-separated kinds: created,updated,superseded,forgotten "
-    "(with --session-id/--by-me: created,updated,forgotten,restored). Default: all",
+    help="Comma-separated kinds: created,updated,superseded,forgotten,restored "
+    "(restored: server v0.208.0+; with --session-id/--by-me: created,updated,forgotten,"
+    "restored). Default: all",
 )
 @click.option("--cursor", help="next_cursor of the previous page")
 @click.option("--limit", type=click.IntRange(1, 100), help="Changes per page (default 50)")
@@ -1315,8 +1316,9 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
     List what changed in a context since SINCE, oldest first (server v0.93.0+).
 
     SINCE is ISO 8601 (naive = UTC). Events are created, updated,
-    superseded (with superseded_by) and forgotten; a forgotten memory's
-    events carry no summary. Page on with --cursor while has_more is true.
+    superseded (with superseded_by), forgotten and restored (`kagura restore`
+    or a session rollback; server v0.208.0+); a forgotten memory's events
+    carry no summary. Page on with --cursor while has_more is true.
 
     \b
     Examples:
@@ -2860,8 +2862,8 @@ def _notices_option(ctx: click.Context, param: click.Parameter, value: str | Non
 # `--tool-profile` / `--add-tools` on `kagura setup claude|codex|hermes|openclaw` (#300).
 _TOOL_PROFILE_HELP = (
     "Add ?profile=NAME to the upstream MCP URL (server v0.73.0+): the tools tools/list "
-    "shows. Without it memory-cloud 0.93.0+ lists 'core' (21 tools on 0.141.0); 'full' "
-    "lists every tool (72); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
+    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.210.0); 'full' "
+    "lists every tool (74); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
     "without describe_tools and guide; 'write' (v0.195.0+) lists only remember, "
     "remember_batch, update_memory and forget. The server knows only these five "
     "(case-sensitive) and fails tools/list for any other name. A profile is a view, "

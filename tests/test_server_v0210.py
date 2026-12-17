@@ -24,7 +24,10 @@ once only freeing space lets a further call progress. Shaped like
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -33,6 +36,7 @@ import pytest
 from click.testing import CliRunner
 
 from kagura_memory import (
+    ChangeEvent,
     ForgetBatchResult,
     ForgetIdResult,
     KaguraClient,
@@ -638,3 +642,81 @@ async def test_forget_single_form_passes_the_memorys_context_through():
     result, (_, arguments) = await _call(reply, "forget", CTX, memory_id=MEM_A)
     assert arguments == {"context_id": CTX, "memory_id": MEM_A}
     assert result == reply
+
+
+# ---------------------------------------------------------------------------
+# Reply fields passed through, refusals and write hints: docs only
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("obj", "terms"),
+    [
+        # changes_since: restore_memory's restored events reach every lane (v0.208.0).
+        (
+            KaguraClient.changes_since,
+            ["``restored``", "restore_memory", "v0.208.0", "rollback_session"],
+        ),
+        (ChangeEvent, ["``restored``", "restore_memory", "v0.208.0"]),
+        # recall rows: also_current (#3217, #3228) and the #3210 candidate keys.
+        (
+            KaguraClient.recall,
+            [
+                "``also_current``",
+                "``own_date``",
+                "``dates``",
+                "#3217",
+                "#3228",
+                "``target_superseded_by``",
+                "``already_current``",
+                "#3210",
+            ],
+        ),
+        (KaguraClient.reference, ["``target_superseded_by``", "``already_current``"]),
+        (
+            KaguraClient.update_memory,
+            ["``target_superseded``", "``supersede_target_busy``", "retryable", "v0.207.0"],
+        ),
+        (KaguraClient.list_contexts, ["``matched``", "#3211", "v0.207.0"]),
+        (
+            KaguraClient.remember,
+            [
+                "``supersede_sibling``",
+                "``observed_at_no_offset``",
+                "``supersedes_shorter``",
+                "``event_unresolved``",
+                "``event_phrase``",
+                "Japanese",
+                "#3213",
+            ],
+        ),
+        (KaguraClient.get_tool_definitions, ["22 tools", "(74)"]),
+        (KaguraClient.__init__, ["22 tools", "(74)"]),
+    ],
+    ids=lambda v: getattr(v, "__qualname__", "terms"),
+)
+def test_docstrings_name_the_v0210_reply_fields(obj: object, terms: list[str]) -> None:
+    doc = inspect.getdoc(obj) or ""
+    missing = [term for term in terms if term not in doc]
+    assert not missing, f"{getattr(obj, '__qualname__', obj)} docstring lacks {missing}"
+
+
+def test_no_text_says_event_phrases_are_english_only():
+    """v0.208.0 (#3213) resolves Japanese phrases too."""
+    root = Path(__file__).resolve().parents[1]
+    files = sorted((root / "src" / "kagura_memory").rglob("*.py"))
+    files += [*sorted((root / "skills").rglob("SKILL.md")), root / "README.md"]
+    files += [root / "AGENTS.md", root / "CLAUDE.md"]
+    english_only = re.compile(r"english[ -]only|only in english")
+    for path in files:
+        text = " ".join(path.read_text(encoding="utf-8").split()).lower()
+        for match in english_only.finditer(text):
+            window = text[max(0, match.start() - 200) : match.end() + 200]
+            assert "phrase" not in window, f"{path.name}: {window}"
+
+
+def test_cli_changes_kinds_help_lists_restored_in_the_change_log():
+    result = CliRunner().invoke(main, ["changes", "--help"])
+    text = " ".join(result.output.split())
+    assert "created,updated,superseded,forgotten,restored" in text
+    assert "v0.208.0" in text

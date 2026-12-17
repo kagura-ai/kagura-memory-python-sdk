@@ -142,6 +142,13 @@ _STALE_PHRASES = [
     # #370: memory-cloud v0.202.0 (#3155) takes recall's max_chars from 2,000.
     "`--max-chars N` (10000-100000",
     "verbosity must be 'compact' or 'full'",
+    # #373: memory-cloud v0.208.0 (#3216) adds restore_memory to the core profile (22 tools;
+    # 74 with ?profile=full on v0.210.0), and restored events to the change log.
+    "lists 'core' (21 tools",
+    "the memory loop (21 tools",
+    "21 tools on v0.141.0",
+    "every tool (72)",
+    "``restored`` too in the revision lane",
 ]
 
 

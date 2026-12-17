@@ -1249,8 +1249,8 @@ the `guardrails` block from `get_context_info`: use it only when hooks deliver
 guardrails (see below).
 
 What `tools/list` shows: since memory-cloud 0.93.0 a bare `/mcp` URL lists the
-`core` profile, the memory loop (21 tools on 0.141.0), and `--tool-profile full`
-lists every tool (72). `google` and its alias `microsoft` (memory-cloud 0.158.0+) list
+`core` profile, the memory loop (22 tools on 0.210.0), and `--tool-profile full`
+lists every tool (74). `google` and its alias `microsoft` (memory-cloud 0.158.0+) list
 the `core` tools without `describe_tools` and `guide`, and `write` (memory-cloud 0.195.0+)
 only `remember`, `remember_batch`, `update_memory` and `forget`, for an agent that only
 saves memories. The server knows only these five (`full`, `core`, `google`, `microsoft`,
