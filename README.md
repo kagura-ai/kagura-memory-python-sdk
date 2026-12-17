@@ -495,7 +495,8 @@ lookup), and a refusal is `KaguraError` with `code == "not_restorable"` and
 `details["reason"]`, `KaguraNotFoundError` or, at the memory limit, `KaguraQuotaError`. From
 server v0.209.0 a `rollback_session` un-forget counts against the memory limit too: one with no
 room is `blocked` (`SessionRollbackResult.blocked`), so call again while the status is
-`in_progress`, and after a `blocked` reply free space first. A batch that wrote nothing raises `KaguraError`:
+`in_progress`, and after a `blocked` reply free space first (see `blocked.remedies`), then make
+the same call. A batch that wrote nothing raises `KaguraError`:
 `code == "batch_failed"` (every item or id failed) or `"batch_refused"` (an atomic
 `remember_batch` with an invalid item) carries the rows in `details["results"]`, while
 `"timeout"` (an atomic batch rolled back at its time limit) carries none, so send fewer items or

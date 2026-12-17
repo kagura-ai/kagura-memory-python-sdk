@@ -1829,9 +1829,10 @@ def forget(context_id, memory_id, query, k, memory_ids):
 )
 def restore(memory_id, context_id):
     """
-    Bring back one memory `kagura forget` deleted (server v0.208.0+).
+    Bring back one memory that `kagura forget` deleted (server v0.208.0+).
 
-    Until the deployment's cleanup window passes (30 days by default). The
+    This works until the deployment's cleanup purge removes the deleted
+    memory (30 days by default); a restored memory is not purged. The
     memory counts against the plan's memory limit again and is searchable
     once re-embedded; its graph edges do not come back. Prints the reply:
     "restored": false means it was not deleted and nothing changed. A memory
@@ -1844,8 +1845,8 @@ def restore(memory_id, context_id):
 
     \b
     Examples:
-      kagura restore "abc-123-def"
-      kagura restore "abc-123-def" -c dev
+      kagura restore <memory-uuid>
+      kagura restore <memory-uuid> -c <context-uuid>
     """
 
     async def op(client: KaguraClient, _ctx: str) -> dict[str, Any]:

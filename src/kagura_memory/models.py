@@ -3139,9 +3139,10 @@ class SessionRollbackBlocked(BaseModel):
 
     Un-forgets the plan's memory limit has no room for stay deleted: they
     are neither skipped nor failed, their events stay unhandled and the
-    rollback is not completed. Free space first (``remedies``: ``cleanup``,
-    then ``upgrade`` where billing offers one, a plain ``list[str]``), then
-    send the same call again; a call before that restores none of them.
+    rollback is not completed. Free space first (see ``remedies``: a plain
+    ``list[str]``, ``cleanup``, then ``upgrade`` where billing offers one or
+    ``admin`` where it does not), then make the same call; a call before
+    that restores none of them.
 
     Attributes:
         cause: ``"memory_limit"`` (a plain ``str``).
@@ -3169,8 +3170,8 @@ class SessionRollbackResult(_ContextEcho):
     real run ``rolled_back`` / ``in_progress`` (``remaining`` events left:
     call again with the same arguments) / ``blocked`` (memory-cloud
     v0.209.0+, #3223: only un-forgets the plan's memory limit has no room
-    for are left, so free space first, then send the same call; calling
-    again before that changes nothing), with ``summary`` for this call and
+    for are left, so free space first (see ``blocked.remedies``), then make
+    the same call; calling again before that changes nothing), with ``summary`` for this call and
     ``totals`` for every call of the rollback so far. Loop on
     ``in_progress`` only. ``blocked`` (a :class:`SessionRollbackBlocked`)
     comes whenever an un-forget was kept back: on ``status == "blocked"``,

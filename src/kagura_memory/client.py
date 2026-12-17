@@ -4126,7 +4126,7 @@ class KaguraClient:
         (:class:`~kagura_memory.models.SessionRollbackBlocked`, also on a
         dry run as a forecast), not skipped and not failed, and the rollback
         is not completed. ``status == "blocked"`` means only that is left:
-        free space first (``blocked.remedies``), then send the same call.
+        free space first (see ``blocked.remedies``), then make the same call.
         Loop only while ``status == "in_progress"``; a ``blocked`` reply
         called again before space is freed restores nothing. Before
         v0.209.0 an un-forget was not checked against the limit.
