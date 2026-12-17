@@ -33,6 +33,8 @@ import pytest
 from click.testing import CliRunner
 
 from kagura_memory import (
+    ForgetBatchResult,
+    ForgetIdResult,
     KaguraClient,
     KaguraError,
     KaguraNotFoundError,
@@ -555,3 +557,84 @@ async def test_partial_rollback_error_without_a_readable_block_reads_none(block)
     err = await _raised(reply, "rollback_session", CTX, session_id="sess-1", dry_run=False)
     assert isinstance(err, KaguraPartialSessionRollbackError)
     assert err.blocked is None
+
+
+# ---------------------------------------------------------------------------
+# forget: the context of each deleted row (v0.209.0, memory-cloud#3224)
+# ---------------------------------------------------------------------------
+
+FORGET_HELP = (
+    "restore_memory(memory_id) brings a deleted memory back until the purge (default 30 days), "
+    "without its graph edges."
+)
+
+
+@pytest.mark.asyncio
+async def test_forget_ids_rows_name_their_context_and_the_mixed_pair_is_null():
+    reply = {
+        "status": "success",
+        "deleted_count": 2,
+        "memory_ids": [MEM_A, MEM_B],
+        "results": [
+            {
+                "memory_id": MEM_A,
+                "status": "deleted",
+                "context_id": CTX,
+                "context_name": "dev",
+            },
+            {
+                "memory_id": MEM_B,
+                "status": "deleted",
+                "context_id": OTHER_CTX,
+                "context_name": "notes",
+            },
+        ],
+        "count": 2,
+        "succeeded": 2,
+        "skipped": 0,
+        "failed": 0,
+        "help": FORGET_HELP,
+        "context_id": None,
+        "context_name": None,
+    }
+    result, _ = await _call(reply, "forget", CTX, memory_ids=[MEM_A, MEM_B])
+    assert isinstance(result, ForgetBatchResult)
+    assert result.context_id is None and result.context_name is None
+    assert [(r.context_id, r.context_name) for r in result.results] == [
+        (CTX, "dev"),
+        (OTHER_CTX, "notes"),
+    ]
+    assert result.help == FORGET_HELP
+
+
+def test_forget_row_context_is_optional():
+    """Skipped and error rows, and an older server's rows, carry no context."""
+    row = ForgetIdResult.model_validate({"memory_id": MEM_A, "status": "skipped"})
+    assert row.context_id is None and row.context_name is None
+    batch = ForgetBatchResult.model_validate(
+        {
+            "deleted_count": 0,
+            "results": [{"memory_id": MEM_A, "status": "skipped"}],
+            "count": 1,
+            "succeeded": 0,
+            "skipped": 1,
+            "failed": 0,
+        }
+    )
+    assert batch.help is None
+
+
+@pytest.mark.asyncio
+async def test_forget_single_form_passes_the_memorys_context_through():
+    """The single form stays a dict: its pair names the context the memory was in."""
+    reply = {
+        "status": "success",
+        "deleted_count": 1,
+        "memory_ids": [MEM_A],
+        "help": FORGET_HELP,
+        "context_id": OTHER_CTX,
+        "context_name": "notes",
+    }
+    result, (_, arguments) = await _call(reply, "forget", CTX, memory_id=MEM_A)
+    assert arguments == {"context_id": CTX, "memory_id": MEM_A}
+    assert result == reply

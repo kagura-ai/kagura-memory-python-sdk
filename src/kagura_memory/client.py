@@ -3329,8 +3329,16 @@ class KaguraClient:
             (``deleted_count``, ``memory_ids``) — may be fewer than
             targeted, see above. Since memory-cloud v0.113.0 (#2044) it adds
             ``session_id`` when the request has a session (for
-            :meth:`changes_since` / :meth:`rollback_session`). For
-            ``memory_ids``: a :class:`~kagura_memory.models.ForgetBatchResult`.
+            :meth:`changes_since` / :meth:`rollback_session`). Its
+            ``context_id`` / ``context_name`` name the context the deleted
+            memory was in (memory-cloud v0.209.0+, #3224), which can differ
+            from ``context_id``: a by-id forget deletes the memory in
+            whichever context it is (a ``query`` forget deletes matches of
+            the call's context, and a call that deleted nothing names the
+            call's context). For ``memory_ids``: a
+            :class:`~kagura_memory.models.ForgetBatchResult`, whose rows
+            carry their own context and whose top-level pair is ``None``
+            when the deleted memories were in several contexts.
 
         Raises:
             ValueError: If none of ``memory_id``, ``query`` and

@@ -2855,6 +2855,11 @@ class ForgetIdResult(BaseModel):
     call's time budget did not reach is ``error`` with ``error ==
     "not_attempted"`` (memory-cloud v0.118.0+, #2191): resend it. Plain
     ``str``; ``correlation_id`` comes with a server failure.
+
+    A ``deleted`` row carries ``context_id`` / ``context_name``, the context
+    the memory was in (memory-cloud v0.209.0+, #3224): a by-id forget
+    deletes the memory in whichever context it is, which can differ from
+    the call's. ``None`` on the other rows and from an older server.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -2864,6 +2869,8 @@ class ForgetIdResult(BaseModel):
     error: str | None = None
     message: str | None = None
     correlation_id: str | None = None
+    context_id: str | None = None
+    context_name: str | None = None
 
 
 class ForgetBatchResult(_ContextEcho):
@@ -2874,7 +2881,12 @@ class ForgetBatchResult(_ContextEcho):
     id failed); ``memory_ids`` lists the deleted ids and ``deleted_count`` /
     ``succeeded`` count them, ``failed`` counts the ``error`` rows. Of the
     ``context_*`` echo, ``forget`` sends ``context_id`` and ``context_name``
-    only.
+    only. From memory-cloud v0.209.0 (#3224) they name the context the
+    deleted memories were in, and are ``None`` when those were in several
+    contexts: read each row's own ``context_id`` / ``context_name`` then.
+    With nothing deleted they name the call's context. ``help`` (v0.208.0+,
+    #3216) comes when something was deleted and names
+    :meth:`~kagura_memory.KaguraClient.restore_memory`.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -2888,6 +2900,7 @@ class ForgetBatchResult(_ContextEcho):
     skipped: int
     failed: int
     session_id: str | None = None
+    help: str | None = None
 
 
 class RestoreMemoryResult(_ContextEcho):
