@@ -85,6 +85,7 @@ from .models import (
     RecallOrder,
     RecallVerbosity,
     RememberBatchResult,
+    RestoreMemoryResult,
     RevisionsPage,
     RollbackResult,
     RollbackSummary,
@@ -3363,6 +3364,77 @@ class KaguraClient:
             arguments["k"] = _FORGET_DEFAULT_K if k is None else k
         return await self._call_tool_checked("forget", arguments)
 
+    async def restore_memory(
+        self, memory_id: str, *, context_id: str | None = None
+    ) -> RestoreMemoryResult:
+        """Bring back one memory :meth:`forget` deleted.
+
+        Calls the ``restore_memory`` MCP tool (memory-cloud v0.208.0+,
+        #3216; in the ``core`` profile, 22 tools from v0.208.0). It restores
+        the memory a caller's ``forget`` deleted until the deployment's
+        cleanup purge removes the row
+        (``CLEANUP_DELETED_MEMORIES_RETENTION_DAYS``, 30 days by default).
+        The memory counts against the plan's memory limit again, comes back
+        ``embedding_status`` ``"pending"`` and is searchable once re-embedded.
+        Its graph edges do not come back: an older memory it superseded shows
+        in :meth:`recall` beside it again, and so does this one if a newer
+        memory superseded it; relink with :meth:`create_edge`
+        (``edge_type="supersedes"``). :meth:`changes_since` lists the restore
+        as a ``restored`` event. A memory that is not deleted answers
+        ``restored=False`` and nothing changes: that is a result, not an
+        error. Needs what ``forget`` needs plus a write: write access to the
+        memory and a writable context (a viewer is refused, and a tool
+        guardrail needs context editor and a user credential).
+
+        No default context is applied, here or in ``kagura restore``:
+        ``forget`` deletes by id in whichever context the memory is, so
+        without ``context_id`` the memory is restored where it lives and the
+        reply's ``context_id`` / ``context_name`` name that context.
+
+        The REST twin ``POST /api/v1/memory/{memory_id}/restore`` is not
+        wrapped.
+
+        Args:
+            memory_id: UUID of the deleted memory (the ``memory_ids`` of the
+                ``forget`` reply, or a ``forgotten`` event of
+                :meth:`changes_since`). Checked locally, like
+                ``forget(memory_ids=)``'s ids, and sent as given.
+            context_id: A filter: restore only if the memory is in this
+                context; a memory of another context is not found. Omit it to
+                restore the memory wherever it is. Keyword-only, sent only
+                when given.
+
+        Returns:
+            :class:`~kagura_memory.models.RestoreMemoryResult`.
+
+        Raises:
+            TypeError: ``memory_id`` is not a ``str`` (before any request).
+            ValueError: ``memory_id`` is not a UUID (before any request).
+            KaguraNotFoundError: ``memory_not_found``: no such memory, the
+                caller may not write it, or it is in another context than
+                ``context_id`` (``help`` says to call again without it).
+            KaguraQuotaError: The plan's memory limit (or, for a stored
+                conversation turn, the turn pool) is full; free space first.
+            KaguraError: ``code == "not_restorable"`` when the memory was not
+                deleted by a caller's ``forget``; ``details["reason"]`` is
+                ``merged_by_sleep`` (undo the Sleep run with
+                :meth:`rollback_sleep_run`), ``resource_row``,
+                ``author_erased``, ``rolled_back``, ``replaced``,
+                ``turn_not_private`` or ``not_forgotten``. Also
+                ``permission_denied`` (a viewer, or a guardrail below context
+                editor) and ``validation_error`` (a guardrail with an
+                agent-bound key). A server before v0.208.0 has no such tool:
+                ``code == "unknown_tool"``.
+            KaguraResponseError: The reply does not match
+                :class:`~kagura_memory.models.RestoreMemoryResult`
+                (``operation="restore_memory"``).
+        """
+        arguments: dict[str, Any] = {"memory_id": _checked_memory_id(memory_id)}
+        if context_id is not None:
+            arguments["context_id"] = context_id
+        result = await self._call_tool_checked("restore_memory", arguments)
+        return parse_response(RestoreMemoryResult, result, operation="restore_memory")
+
     async def bootstrap(
         self,
         context_id: str,
@@ -5834,6 +5906,22 @@ def _checked_memory_ids(memory_ids: Any) -> list[str]:
             raise ValueError(f"memory_ids lists {parsed} more than once")
         seen.add(parsed)
     return ids
+
+
+def _checked_memory_id(memory_id: Any) -> str:
+    """One memory id the server would read as a UUID, as given.
+
+    Raises:
+        TypeError: ``memory_id`` is not a ``str``.
+        ValueError: It is not a UUID.
+    """
+    if not isinstance(memory_id, str):
+        raise TypeError(f"memory_id must be a str, got {type(memory_id).__name__}")
+    try:
+        uuid.UUID(memory_id)
+    except ValueError:
+        raise ValueError(f"memory_id is not a memory UUID: {memory_id!r}") from None
+    return memory_id
 
 
 def _checked_names(name: str, values: Any, limit: int) -> list[str]:

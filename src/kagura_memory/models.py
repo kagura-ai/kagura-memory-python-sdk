@@ -2890,6 +2890,38 @@ class ForgetBatchResult(_ContextEcho):
     session_id: str | None = None
 
 
+class RestoreMemoryResult(_ContextEcho):
+    """Reply of the ``restore_memory`` MCP tool (memory-cloud v0.208.0+, #3216).
+
+    ``restored`` is ``True`` when the memory came back and ``False`` when it
+    was not deleted (nothing changed): both are a success. A restored memory
+    is ``embedding_status`` ``"pending"`` and searchable once re-embedded;
+    ``version`` is its version. ``edges_restored`` is always ``False``: the
+    graph edges the delete removed do not come back, and ``note`` says what
+    that means for ``supersedes`` links (an older memory it superseded shows
+    in recall beside it again). After a restore, ``help`` says how to relink
+    with ``create_edge``. ``session_id`` comes when the request has a session
+    (for :meth:`~kagura_memory.KaguraClient.changes_since` /
+    :meth:`~kagura_memory.KaguraClient.rollback_session`).
+
+    Of the ``context_*`` echo, ``restore_memory`` sends ``context_id`` and
+    ``context_name`` only: the context the memory was restored into, which
+    is where it lives, whatever context the connection defaults to.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str = "success"
+    restored: bool
+    memory_id: str
+    version: int
+    embedding_status: str
+    edges_restored: bool = False
+    note: str
+    help: str | None = None
+    session_id: str | None = None
+
+
 class AccountWorkspace(BaseModel):
     """One workspace in :class:`AccountWorkspaceList` (memory-cloud v0.177.0+, #2972).
 

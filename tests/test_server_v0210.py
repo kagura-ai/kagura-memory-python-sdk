@@ -1,0 +1,291 @@
+"""memory-cloud v0.203.0 to v0.210.0 (SDK #373, #349).
+
+**restore_memory** (v0.208.0, memory-cloud#3216). The core MCP tool brings
+back one memory ``forget`` deleted, until the cleanup purge removes the row.
+``context_id`` is a filter, never filled from a connection default: ``forget``
+deletes by id in whichever context the memory is, so without one the memory is
+restored where it lives and the reply names that context. ``restored: false``
+(the memory was not deleted) is a success. Refusals: ``memory_not_found``,
+``not_restorable`` with ``reason``, and the memory cap (``quota_exceeded``).
+
+The replies below are shaped like memory-cloud v0.210.0's
+``mcp_server/tools/memory.py::handle_restore_memory`` and
+``services/memory_restore.py``.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+from kagura_memory import (
+    KaguraClient,
+    KaguraError,
+    KaguraNotFoundError,
+    KaguraQuotaError,
+    RestoreMemoryResult,
+)
+from kagura_memory.cli import main
+from kagura_memory.exceptions import KaguraResponseError
+
+CTX = "11111111-2222-3333-4444-555555555555"
+OTHER_CTX = "11111111-2222-3333-4444-666666666666"
+MEM_A = "aaaaaaaa-0000-0000-0000-000000000001"
+MEM_B = "aaaaaaaa-0000-0000-0000-000000000002"
+
+RESTORED_NOTE = (
+    "Searchable once re-embedded. The graph edges the delete removed are not restored. "
+    "An older memory this one superseded may be visible in search results beside it again; "
+    "if a newer memory superseded this one, that link may be gone too and both are visible."
+)
+RELINK_HELP = (
+    "Relink with create_edge(edge_type='supersedes', source_id=<the newer memory>, "
+    "target_id=<the older one>) where one memory should shadow the other again."
+)
+
+RESTORE_REPLY: dict[str, Any] = {
+    "status": "success",
+    "restored": True,
+    "memory_id": MEM_A,
+    "version": 3,
+    "embedding_status": "pending",
+    "edges_restored": False,
+    "note": RESTORED_NOTE,
+    "help": RELINK_HELP,
+    "session_id": "sess-1",
+    "context_id": OTHER_CTX,
+    "context_name": "notes",
+}
+
+LIVE_REPLY: dict[str, Any] = {
+    "status": "success",
+    "restored": False,
+    "memory_id": MEM_A,
+    "version": 2,
+    "embedding_status": "completed",
+    "edges_restored": False,
+    "note": "This memory is not deleted; nothing changed.",
+    "context_id": CTX,
+    "context_name": "dev",
+}
+
+RESTORE_REFUSAL_REASONS = (
+    "merged_by_sleep",
+    "resource_row",
+    "author_erased",
+    "rolled_back",
+    "replaced",
+    "turn_not_private",
+    "not_forgotten",
+)
+
+
+def _client() -> KaguraClient:
+    client = KaguraClient(api_key="test", mcp_url="https://test.com/mcp")
+    client._session_id = "pre-set-session"
+    return client
+
+
+def _wire_client(reply: dict[str, Any], sent: list[dict[str, Any]]) -> KaguraClient:
+    """A client whose transport answers every tools/call with ``reply`` as the server sends it."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        text = json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"content": [{"type": "text", "text": text}]},
+            },
+        )
+
+    client = _client()
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return client
+
+
+async def _call(reply: dict[str, Any], method: str, *args: Any, **kwargs: Any) -> tuple[Any, Any]:
+    """Call ``method`` with ``_call_tool`` answering ``reply``; return (result, call args)."""
+    client = _client()
+    try:
+        with patch.object(client, "_call_tool", new_callable=AsyncMock) as mock:
+            mock.return_value = reply
+            result = await getattr(client, method)(*args, **kwargs)
+            return result, mock.call_args[0]
+    finally:
+        await client.close()
+
+
+async def _raised(reply: dict[str, Any], method: str, *args: Any, **kwargs: Any) -> Exception:
+    client = _client()
+    try:
+        with patch.object(client, "_call_tool", new_callable=AsyncMock) as mock:
+            mock.return_value = reply
+            with pytest.raises(Exception) as info:
+                await getattr(client, method)(*args, **kwargs)
+    finally:
+        await client.close()
+    return info.value
+
+
+# ---------------------------------------------------------------------------
+# KaguraClient.restore_memory
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_sends_only_the_memory_id_and_parses_the_reply():
+    sent: list[dict[str, Any]] = []
+    client = _wire_client(RESTORE_REPLY, sent)
+    try:
+        result = await client.restore_memory(MEM_A)
+    finally:
+        await client.close()
+
+    params = sent[0]["params"]
+    assert params == {"name": "restore_memory", "arguments": {"memory_id": MEM_A}}
+    assert isinstance(result, RestoreMemoryResult)
+    assert result.restored is True
+    assert result.memory_id == MEM_A
+    assert result.version == 3
+    assert result.embedding_status == "pending"
+    assert result.edges_restored is False
+    assert result.note == RESTORED_NOTE
+    assert result.help == RELINK_HELP
+    assert result.session_id == "sess-1"
+    # The reply names the context the memory lives in, not the call's.
+    assert result.context_id == OTHER_CTX and result.context_name == "notes"
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_context_id_is_a_filter_sent_only_when_given():
+    _, (tool, arguments) = await _call(RESTORE_REPLY, "restore_memory", MEM_A, context_id=CTX)
+    assert tool == "restore_memory"
+    assert arguments == {"memory_id": MEM_A, "context_id": CTX}
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_context_id_is_keyword_only():
+    client = _client()
+    try:
+        with pytest.raises(TypeError):
+            await client.restore_memory(MEM_A, CTX)  # type: ignore[misc]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_of_a_live_memory_is_a_result_not_an_error():
+    result, _ = await _call(LIVE_REPLY, "restore_memory", MEM_A)
+    assert result.restored is False
+    assert result.note == "This memory is not deleted; nothing changed."
+    assert result.help is None and result.session_id is None
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_tolerates_new_keys_and_a_null_context():
+    reply = {**LIVE_REPLY, "context_id": None, "context_name": None, "newer_key": 1}
+    result, _ = await _call(reply, "restore_memory", MEM_A)
+    assert result.context_id is None and result.context_name is None
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_reply_without_its_fields_is_a_response_error():
+    err = await _raised({"status": "success", "memory_id": MEM_A}, "restore_memory", MEM_A)
+    assert isinstance(err, KaguraResponseError)
+    assert err.operation == "restore_memory"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory_id", ["", "  ", "not-a-uuid", f"{MEM_A}x"])
+async def test_restore_memory_refuses_a_non_uuid_before_any_request(memory_id):
+    client = _client()
+    try:
+        with patch.object(client, "_call_tool", new_callable=AsyncMock) as mock:
+            with pytest.raises(ValueError, match="memory_id is not a memory UUID"):
+                await client.restore_memory(memory_id)
+            mock.assert_not_awaited()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory_id", [None, 1, [MEM_A]])
+async def test_restore_memory_refuses_a_non_str_before_any_request(memory_id):
+    client = _client()
+    try:
+        with patch.object(client, "_call_tool", new_callable=AsyncMock) as mock:
+            with pytest.raises(TypeError, match="memory_id must be a str"):
+                await client.restore_memory(memory_id)
+            mock.assert_not_awaited()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_sends_the_id_as_given():
+    """Any UUID spelling the server reads goes through unchanged."""
+    _, (_, arguments) = await _call(RESTORE_REPLY, "restore_memory", MEM_A.upper())
+    assert arguments == {"memory_id": MEM_A.upper()}
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_not_found_is_kagura_not_found_with_help():
+    reply = {
+        "status": "error",
+        "error": "memory_not_found",
+        "message": f"Memory not found or you don't have access: {MEM_A}",
+        "help": "Call restore_memory without context_id to look in every context you can write.",
+    }
+    err = await _raised(reply, "restore_memory", MEM_A, context_id=CTX)
+    assert isinstance(err, KaguraNotFoundError)
+    assert err.code == "memory_not_found"
+    assert err.help is not None and "without context_id" in err.help
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", RESTORE_REFUSAL_REASONS)
+async def test_restore_memory_not_restorable_is_a_plain_kagura_error_with_reason(reason):
+    reply = {
+        "status": "error",
+        "error": "not_restorable",
+        "message": "This memory cannot come back.",
+        "reason": reason,
+    }
+    if reason == "merged_by_sleep":
+        reply["help"] = "rollback_sleep_run(report_id) undoes the Sleep run that merged it."
+    err = await _raised(reply, "restore_memory", MEM_A)
+    assert type(err) is KaguraError
+    assert err.code == "not_restorable"
+    assert err.details["reason"] == reason
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_memory_cap_is_a_quota_error():
+    reply = {
+        "status": "error",
+        "error": "quota_exceeded",
+        "message": "Memory limit reached (1000/1000).",
+        "gate": "quota",
+        "quota_type": "memories",
+        "limit": 1000,
+        "current": 1000,
+        "remedies": ["cleanup", "upgrade"],
+    }
+    err = await _raised(reply, "restore_memory", MEM_A)
+    assert isinstance(err, KaguraQuotaError)
+    assert err.quota_type == "memories" and err.limit == 1000
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_on_an_older_server_is_unknown_tool():
+    reply = {"status": "error", "error": "unknown_tool", "message": "Unknown tool: restore_memory"}
+    err = await _raised(reply, "restore_memory", MEM_A)
+    assert type(err) is KaguraError and err.code == "unknown_tool"
