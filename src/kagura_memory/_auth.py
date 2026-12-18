@@ -304,15 +304,18 @@ def _is_current_directory_config(config: Mapping[str, Any]) -> bool:
     when the current directory is the home directory (the file is then the
     user's own ``~/.kagura.json``), for the home file, for the environment
     fallback and for a mapping that did not come from :func:`load_config`.
+
+    Directories are compared, not the file: ``./.kagura.json`` may be a link
+    to a file elsewhere (``conf/k.json``, or outside the directory), and the
+    directory it was read from is still the one that chose it. Only the
+    directory's own links are resolved, as the TypeScript SDK does.
     """
     path = getattr(config, "path", None)
     if not isinstance(path, Path):
         return False
     try:
-        here = path.resolve()
-        return (
-            here.parent == Path.cwd().resolve() and here != (Path.home() / ".kagura.json").resolve()
-        )
+        cwd = Path.cwd().resolve()
+        return path.parent.resolve() == cwd and cwd != Path.home().resolve()
     except (OSError, RuntimeError):  # no home, or the working directory is gone
         return False
 

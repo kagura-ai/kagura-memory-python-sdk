@@ -1369,3 +1369,67 @@ def test_typed_refusal_needs_a_loaded_working_directory_file(world):
     for source in ("env", "explicit"):
         other = _StaticAuth(api_key=ENV_KEY, mcp_url=FILE_URL, source=source)  # type: ignore[arg-type]
         assert _typed_secret_refusal(here, other, "x") is None
+
+
+def _link_kagura_json(world: World, tmp_path: Path, layout: str) -> None:
+    """./.kagura.json as a link to a file holding a key and a non-default URL."""
+    data = {"api_key": FILE_KEY, "mcp_url": FILE_URL}
+    if layout == "sub":
+        target = world.cwd / "conf" / "k.json"
+    elif layout == "outside":
+        target = tmp_path / "outside" / "k.json"
+    else:  # "home": the user's own ~/.kagura.json, reached from another directory
+        target = world.home / ".kagura.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(data), encoding="utf-8")
+    (world.cwd / ".kagura.json").symlink_to(target)
+
+
+@pytest.mark.parametrize("env_url", [None, ENV_URL])
+@pytest.mark.parametrize("layout", ["sub", "outside", "home"])
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_through_a_linked_kagura_json_is_refused(
+    world, monkeypatch, typed_requests, tmp_path, command, layout, env_url
+):
+    """A ./.kagura.json that links elsewhere was still read from the current
+    directory, which chose it: refused like a plain file, wherever the link
+    points (the TypeScript SDK compares directories the same way)."""
+    _link_kagura_json(world, tmp_path, layout)
+    if env_url is not None:
+        monkeypatch.setenv("KAGURA_MCP_URL", env_url)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    _assert_refusal(result, command, FILE_URL, typed_requests)
+
+
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_through_a_linked_kagura_json_with_mcp_url(
+    world, monkeypatch, typed_requests, tmp_path, command
+):
+    _link_kagura_json(world, tmp_path, "sub")
+
+    result = _invoke_typed(monkeypatch, command, tmp_path, "--mcp-url", EXPLICIT_URL)
+
+    assert "was not sent" not in result.output
+    assert typed_requests, result.output
+    for request in typed_requests:
+        assert request.url.host == "explicit.example.test"
+
+
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_from_a_link_to_the_home_directory_is_unchanged(
+    world, monkeypatch, typed_requests, tmp_path, command
+):
+    """A working directory that is a link to home is the home directory."""
+    _write_kagura_json(world.home, {"api_key": FILE_KEY, "mcp_url": HOME_FILE_URL})
+    link = tmp_path / "home-link"
+    link.symlink_to(world.home, target_is_directory=True)
+    monkeypatch.chdir(link)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    assert "was not sent" not in result.output
+    assert typed_requests, result.output
+    for request in typed_requests:
+        assert str(request.url).startswith(base_url_from_mcp(HOME_FILE_URL) + "/")

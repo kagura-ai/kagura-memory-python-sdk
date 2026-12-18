@@ -1070,8 +1070,8 @@ credential's request: the resource key of `kagura resource ingest`,
 recipients the server lists. These commands take `--mcp-url` for the server to
 send it to; the credential the chain resolves goes there too. Without it, when
 the account credential is the `api_key` of a `.kagura.json` in the current
-directory (not your home directory) and that file's `mcp_url` would be the
-server, they stop with exit 1 before sending anything (`put` and `rotate`
+directory (not your home directory; a `./.kagura.json` that links to a file
+elsewhere counts too) and that file's `mcp_url` would be the server, they stop with exit 1 before sending anything (`put` and `rotate`
 before reading the value), name the file and its URL, and say to pass
 `--mcp-url` with that server's URL. A home-directory file, `KAGURA_API_KEY`, an
 OAuth profile and the default URL are unchanged.
