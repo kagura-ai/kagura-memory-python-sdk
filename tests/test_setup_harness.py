@@ -3335,10 +3335,10 @@ def test_url_form_export_without_any_credential_writes_nothing(
 ):
     from kagura_memory.exceptions import KaguraAuthError
 
-    def no_credential(**kwargs):
+    def no_credential(*args, **kwargs):
         raise KaguraAuthError("No credentials found.")
 
-    monkeypatch.setattr(setup_harness, "_resolve_auth", no_credential)
+    monkeypatch.setattr(setup_harness, "_resolve_config_auth", no_credential)
     on_path("codex")
     path = tmp_path / "AGENTS.md"
     args = ("--url-form", "--mcp-url", MCP_URL, "--context-id", CTX, "--agents-md", str(path))

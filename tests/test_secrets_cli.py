@@ -685,8 +685,8 @@ def test_get_secret_client_builds_from_resolved_auth(monkeypatch):
     monkeypatch.setattr(secret_cli, "load_config", lambda: {})
     monkeypatch.setattr(
         secret_cli,
-        "_resolve_auth",
-        lambda **_kw: _StaticAuth(
+        "_resolve_config_auth",
+        lambda _config, **_kw: _StaticAuth(
             api_key="k", mcp_url="https://memory.kagura-ai.com/mcp", source="env"
         ),
     )
@@ -695,11 +695,11 @@ def test_get_secret_client_builds_from_resolved_auth(monkeypatch):
 
 
 def test_get_secret_client_maps_auth_error(monkeypatch):
-    def boom(**_kw):
+    def boom(_config, **_kw):
         raise KaguraAuthError("no credentials")
 
     monkeypatch.setattr(secret_cli, "load_config", lambda: {})
-    monkeypatch.setattr(secret_cli, "_resolve_auth", boom)
+    monkeypatch.setattr(secret_cli, "_resolve_config_auth", boom)
     with pytest.raises(click.ClickException):
         secret_cli._get_secret_client()
 

@@ -213,9 +213,13 @@ class KaguraRestClient:
 
         Args:
             api_key: Explicit Kagura API key. Skips the resolution chain.
-            mcp_url: Explicit MCP URL. When omitted, the resolved
-                credential source's stored URL is used (default
-                ``https://memory.kagura-ai.com/mcp``).
+            mcp_url: Explicit MCP URL, used with whichever credential
+                resolves. When omitted, the resolved credential's own URL:
+                ``KAGURA_MCP_URL`` for ``KAGURA_API_KEY``, the profile's
+                stored URL for an OAuth profile, the same file's ``mcp_url``
+                for a ``.kagura.json`` ``api_key``, else the default
+                ``https://memory.kagura-ai.com/mcp``. A ``.kagura.json``
+                ``mcp_url`` never goes with another credential.
             timeout: API request timeout in seconds.
             profile: Named OAuth profile to load (overrides
                 ``KAGURA_PROFILE`` env and the file's default).

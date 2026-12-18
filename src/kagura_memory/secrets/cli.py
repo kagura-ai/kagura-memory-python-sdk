@@ -28,7 +28,7 @@ from typing import TypeVar
 
 import click
 
-from .._auth import _resolve_auth
+from .._auth import _resolve_config_auth, _unused_config_url_notice
 from ..config import load_config
 from ..exceptions import KaguraAuthError, KaguraSecretError, _exc_message
 from . import crypto
@@ -50,12 +50,18 @@ T = TypeVar("T")
 
 
 def _get_secret_client() -> SecretClient:
-    """Construct a SecretClient via the canonical SDK auth chain."""
+    """Construct a SecretClient via the canonical SDK auth chain.
+
+    Each credential keeps its own URL; a ``.kagura.json`` mcp_url is used only
+    with that file's api_key, and a line on stderr says when it was not.
+    """
     config = load_config()
     try:
-        resolved = _resolve_auth(api_key=None, mcp_url=None, profile=None, config=config)
+        resolved = _resolve_config_auth(config)
     except KaguraAuthError as e:
         raise click.ClickException(_exc_message(e)) from e
+    if notice := _unused_config_url_notice(config, resolved):
+        click.echo(notice, err=True)
     return SecretClient._from_resolved_auth(resolved)
 
 

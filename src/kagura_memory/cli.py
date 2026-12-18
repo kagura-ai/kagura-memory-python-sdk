@@ -14,12 +14,14 @@ from typing import Any, Literal, get_args
 import click
 
 from ._auth import (
+    _DEFAULT_MCP_URL,
     _SOURCE_LABEL,
+    _config_credential,
+    _config_label,
     _OAuthAuth,
-    _resolve_auth,
-    _static_key_outranks_profile,
+    _resolve_config_auth,
     _StaticAuth,
-    _usable_key,
+    _unused_config_url_notice,
 )
 from ._guardrail_export import write_guardrail_block
 from ._http import (
@@ -369,22 +371,47 @@ def _notices_option(ctx: click.Context, param: click.Parameter, value: str | Non
         raise click.BadParameter(str(e)) from None
 
 
-def _client_mcp_url(config: dict[str, Any]) -> str | None:
-    """The ``mcp_url`` to pass to ``KaguraClient`` along with ``config``'s ``api_key``.
+def _echo_unused_config_url(
+    config: dict[str, Any],
+    resolved: _StaticAuth | _OAuthAuth | None = None,
+    *,
+    config_key_first: bool = False,
+) -> None:
+    """Say on stderr, in one line, that ``.kagura.json``'s mcp_url was not used.
 
-    A credential is only sent to the URL that belongs with it. ``config``'s
-    ``mcp_url`` (``.kagura.json``'s when that file exists, possibly unset;
-    without the file, ``KAGURA_MCP_URL`` or the default :func:`load_config`
-    fills in) goes with a static key: the
-    ``api_key`` passed alongside it or ``KAGURA_API_KEY``. Without one, the
-    credential is the OAuth profile's token, which belongs with the profile's
-    stored ``mcp_url``; ``None`` lets :func:`_resolve_auth` pair them, as it
-    does for :func:`_resolve_cli_auth` and a bare ``KaguraClient()``. A
-    defaulted URL would otherwise send the token to the default host.
+    Only when the loaded file names an ``mcp_url`` that differs from the URL
+    the command's credential goes to (see
+    :func:`~kagura_memory._auth._unused_config_url_notice`); stdout stays
+    parseable. ``resolved`` is the command's credential; without it (the MCP
+    commands, which build ``KaguraClient`` from :func:`_config_credential`)
+    it is resolved again here the same way, only when the file names a URL.
     """
-    if _static_key_outranks_profile(config.get("api_key") or None):
-        return config.get("mcp_url") or None
-    return None
+    if getattr(config, "path", None) is None or not config.get("mcp_url"):
+        return
+    if resolved is None:
+        try:
+            resolved = _resolve_config_auth(config, config_key_first=config_key_first)
+        except Exception:  # noqa: BLE001 - the command reports its own credential error
+            return
+    notice = _unused_config_url_notice(config, resolved, config_key_first=config_key_first)
+    if notice:
+        click.echo(notice, err=True)
+
+
+def _config_client(config: dict[str, Any]) -> KaguraClient:
+    """``KaguraClient`` for an MCP command, from the loaded ``config``.
+
+    A usable ``.kagura.json`` api_key is passed explicitly and so outranks
+    ``KAGURA_API_KEY`` and the OAuth profile, together with that same file's
+    mcp_url (else the default). Without one nothing is passed, and
+    ``KaguraClient`` pairs ``KAGURA_API_KEY`` with ``KAGURA_MCP_URL`` (else the
+    default) and a profile's token with the profile's stored URL: the file's
+    mcp_url is never forwarded with a credential from elsewhere.
+    """
+    api_key, mcp_url = _config_credential(config)
+    client = KaguraClient(api_key=api_key, mcp_url=mcp_url)
+    _echo_unused_config_url(config, config_key_first=True)
+    return client
 
 
 def _run_client_command(
@@ -400,11 +427,11 @@ def _run_client_command(
     Execute a client operation with standard boilerplate.
 
     Handles: config loading, context resolution, client lifecycle,
-    async execution, JSON output, and error handling. A ``.kagura.json``
-    api_key is passed explicitly and so outranks everything else; without
-    one, ``KaguraClient`` runs the credential resolution chain (env → OAuth
-    profile), so commands work seamlessly after a ``kagura auth login``
-    even if .kagura.json is absent.
+    async execution, JSON output, and error handling. The client comes from
+    :func:`_config_client`: a ``.kagura.json`` api_key (with that file's
+    mcp_url) outranks everything else; without one, ``KaguraClient`` runs the
+    credential resolution chain (env → OAuth profile), so commands work
+    seamlessly after a ``kagura auth login`` even if .kagura.json is absent.
 
     ``footer`` builds an optional line from the result, printed on stderr
     after the JSON so stdout stays parseable. ``render`` replaces the JSON
@@ -417,10 +444,7 @@ def _run_client_command(
 
         ctx_id = _require_context_id(context_id, config) if needs_context else ""
 
-        client = KaguraClient(
-            api_key=config.get("api_key") or None,
-            mcp_url=_client_mcp_url(config),
-        )
+        client = _config_client(config)
         if notices is not None:
             client.mcp_url = mcp_url_with_query(client.mcp_url, notices=notices)
 
@@ -1159,13 +1183,22 @@ def ingest_file(
         # api_key is only required when we're going to write memories or hit
         # the object store. --dry-run is purely local (fetch + extract +
         # token counter) and must work without authentication.
-        # A blank key would be skipped by _resolve_auth, which would then pair
-        # an OAuth profile's token with the mcp_url below: only a usable
-        # static key counts, so ingest never sends a profile's token.
-        cfg_key = config.get("api_key")
-        if not dry_run and not _usable_key(cfg_key):
+        # Only the config's own usable api_key counts, with that same file's
+        # mcp_url (else the default): a blank key would let _resolve_auth fall
+        # through to KAGURA_API_KEY or an OAuth profile while ingest still
+        # names the file's URL. Without a file, load_config supplies
+        # KAGURA_API_KEY with KAGURA_MCP_URL (else the default).
+        cfg_key, cfg_url = _config_credential(config)
+        if not dry_run and cfg_key is None:
+            config_path = getattr(config, "path", None)
+            if config_path is None:
+                raise click.ClickException(
+                    "No API key found. Set KAGURA_API_KEY or create .kagura.json"
+                )
             raise click.ClickException(
-                "No API key found. Set KAGURA_API_KEY or create .kagura.json"
+                f"No API key found in {_config_label(config_path)}: kagura ingest sends that "
+                "file's api_key to that file's mcp_url (else the default). Add the api_key "
+                "there; KAGURA_API_KEY is used only where no .kagura.json is found."
             )
         ctx_id = context_id or config.get("context_id") or ""
         if not ctx_id and not dry_run:
@@ -1176,8 +1209,8 @@ def ingest_file(
         # local token counters; allow context_id to be empty in that case.
         ctx_id = ctx_id or "00000000-0000-0000-0000-000000000000"
 
-        api_key = cfg_key if _usable_key(cfg_key) else "kagura_dry-run-no-auth"
-        mcp_url = config.get("mcp_url", "https://memory.kagura-ai.com/mcp")
+        api_key = cfg_key or "kagura_dry-run-no-auth"
+        mcp_url = cfg_url or _DEFAULT_MCP_URL
         # KaguraClient validates the URL is HTTPS (or localhost) — the
         # placeholder api_key above lets it construct cleanly when --dry-run
         # is used without a config file. No network calls will use it.
@@ -2931,7 +2964,13 @@ _NOTICES_HELP = (
 
 @setup.command(name="claude")
 @click.option("--api-key", help="Kagura API key (skip prompt)")
-@click.option("--mcp-url", help="MCP URL (skip prompt)")
+@click.option(
+    "--mcp-url",
+    help=(
+        "MCP URL for the API key (skip prompt). The project .kagura.json's mcp_url is "
+        "the default only for that file's own api_key, never for --api-key."
+    ),
+)
 @click.option("--context-id", help="Context ID or name (skip prompt)")
 @click.option(
     "--profile",
@@ -3442,20 +3481,16 @@ def _resolve_cli_auth(config: dict[str, Any]) -> _StaticAuth | _OAuthAuth:
     from .exceptions import KaguraAuthError
 
     try:
-        # mcp_url=None so each resolver branch pairs its credential with
-        # its own URL source (env → KAGURA_MCP_URL, OAuth → profile's
-        # stored mcp_url, config → .kagura.json's mcp_url). Forwarding
-        # ``config.get("mcp_url")`` here would override every branch
-        # with the config / env-default URL — including OAuth profiles
-        # bound to a non-default server (see PR #119 review).
-        return _resolve_auth(
-            api_key=None,
-            mcp_url=None,
-            profile=None,
-            config=config,
-        )
+        # No explicit URL, so each resolver branch pairs its credential with
+        # its own URL source (env → KAGURA_MCP_URL, OAuth → profile's stored
+        # mcp_url, config → .kagura.json's mcp_url). Forwarding
+        # ``config.get("mcp_url")`` would send every branch's credential to
+        # the file's URL (see PR #119 review).
+        auth = _resolve_config_auth(config)
     except KaguraAuthError as e:
         raise click.ClickException(_exc_message(e)) from e
+    _echo_unused_config_url(config, auth)
+    return auth
 
 
 def _get_resource_client() -> ResourceClient:
@@ -3482,10 +3517,7 @@ def _get_kagura_client() -> KaguraClient:
 
     config = load_config()
     try:
-        return KaguraClient(
-            api_key=config.get("api_key") or None,
-            mcp_url=_client_mcp_url(config),
-        )
+        return _config_client(config)
     except KaguraAuthError as e:
         raise click.ClickException(_exc_message(e)) from e
 
@@ -4177,17 +4209,12 @@ def _run_files_command(
     """
     try:
         config = load_config()
-        # mcp_url=None — let the resolver pair each credential source
-        # with its matching URL. Forwarding ``config.get("mcp_url")``
-        # would override OAuth profile's stored mcp_url with the
-        # config / env-default URL, routing OAuth users on a
-        # non-default server to the wrong host (see PR #119 review).
-        auth = _resolve_auth(
-            api_key=None,
-            mcp_url=None,
-            profile=None,
-            config=config,
-        )
+        # No explicit URL — let the resolver pair each credential source
+        # with its own URL. Forwarding ``config.get("mcp_url")`` would send
+        # KAGURA_API_KEY or an OAuth profile's token to the file's URL
+        # (see PR #119 review).
+        auth = _resolve_config_auth(config)
+        _echo_unused_config_url(config, auth)
 
         ctx_id = ""
         if needs_context:
@@ -4545,7 +4572,8 @@ def _run_workspace_command(
             )
     try:
         config = load_config()
-        auth = _resolve_auth(api_key=None, mcp_url=None, profile=None, config=config)
+        auth = _resolve_config_auth(config)
+        _echo_unused_config_url(config, auth)
         ws_id = _resolve_workspace_from_source(auth, config, workspace_id, flag="--workspace")
         # Checked before the prompt, so nobody confirms against an id that
         # was never valid (#285).

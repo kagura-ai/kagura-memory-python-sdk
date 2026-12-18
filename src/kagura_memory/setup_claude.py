@@ -16,7 +16,12 @@ from urllib.parse import urlsplit, urlunsplit
 import click
 
 from . import claude_code
-from ._auth import _resolve_profile_auth
+from ._auth import (
+    _config_credential,
+    _resolve_profile_auth,
+    _StaticAuth,
+    _unused_config_url_notice,
+)
 from ._http import (
     is_canonical_uuid,
     mcp_query_tool_view,
@@ -46,6 +51,7 @@ from .claude_code import (
 # Re-exported: the detector lived here before #258, and callers import it from here.
 from .claude_code import detect_mcp_json_mode as detect_mcp_json_mode
 from .client import KaguraClient, _iter_pages
+from .config import LoadedConfig
 from .exceptions import KaguraAuthError, KaguraConnectionError, _exc_message
 
 DEFAULT_MCP_URL = "http://localhost:8080/mcp"
@@ -154,7 +160,8 @@ def _prompt_api_key(existing: str | None, non_interactive: bool) -> str:
     if non_interactive:
         if not existing:
             raise click.ClickException(
-                "API key required in non-interactive mode. Use --api-key or set KAGURA_API_KEY"
+                "API key required in non-interactive mode. Use --api-key "
+                "(or an api_key in the project's .kagura.json)"
             )
         return existing
     if existing:
@@ -169,7 +176,8 @@ def _prompt_mcp_url(existing: str | None, non_interactive: bool) -> str:
     if non_interactive:
         if not existing:
             raise click.ClickException(
-                "MCP URL required in non-interactive mode. Use --mcp-url or set KAGURA_MCP_URL"
+                "MCP URL required in non-interactive mode. Use --mcp-url (a .kagura.json "
+                "mcp_url is used only with that file's api_key)"
             )
         return existing
     value = click.prompt("MCP URL", default=existing or "")
@@ -1361,15 +1369,23 @@ def run_setup_claude(
 
     # Load existing config from project dir (not cwd). _read_json_safe pins
     # UTF-8 and swallows missing/foreign-encoding/corrupt files (issue #197).
-    existing_config = _read_json_safe(project / ".kagura.json")
+    config_path = project / ".kagura.json"
+    existing_config = LoadedConfig(_read_json_safe(config_path), path=config_path)
 
-    # 1. API Key
-    resolved_api_key = api_key or existing_config.get("api_key")
-    resolved_api_key = _prompt_api_key(resolved_api_key, non_interactive)
-
-    # 2. MCP URL
-    resolved_mcp_url = mcp_url or existing_config.get("mcp_url")
-    resolved_mcp_url = _prompt_mcp_url(resolved_mcp_url, non_interactive)
+    # 1-2. API key and MCP URL. The file's mcp_url is used only with the
+    # file's own usable api_key: with --api-key (or no usable key in the file)
+    # the URL is --mcp-url or a prompt, never the file's.
+    file_key, file_url = _config_credential(existing_config)
+    if api_key or file_key is None:
+        if mcp_url is None and (
+            notice := _unused_config_url_notice(
+                existing_config, _StaticAuth(api_key="", mcp_url="", source="explicit")
+            )
+        ):
+            click.echo(notice, err=True)
+        file_url = None
+    resolved_api_key = _prompt_api_key(api_key or file_key, non_interactive)
+    resolved_mcp_url = _prompt_mcp_url(mcp_url or file_url, non_interactive)
 
     # 3. Where the entry goes — settled before any request or write
     _warn_tools_allowlist(resolved_mcp_url, tool_profile, add_tools)
@@ -1465,9 +1481,11 @@ def _write_kagura_config_oauth(project_dir: Path, mcp_url: str, context_id: str)
 
     Unlike :func:`_write_kagura_config`, this never writes an ``api_key`` — the
     hooks and skills run ``kagura recall`` / ``kagura remember``, which resolve
-    the OAuth profile from ``~/.kagura/credentials.json`` automatically. Any
-    pre-existing ``api_key`` in the file is left untouched (the OAuth profile
-    still wins in the credential-resolution order).
+    the OAuth profile from ``~/.kagura/credentials.json`` automatically and
+    send its token to the profile's own stored URL, not to this ``mcp_url``
+    (a ``.kagura.json`` ``mcp_url`` goes only with that file's ``api_key``).
+    Any pre-existing ``api_key`` in the file is left untouched; the MCP
+    commands rank it above the profile and would send it here.
     """
     path = project_dir / ".kagura.json"
     existing = _read_json_safe(path)

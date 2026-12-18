@@ -337,12 +337,19 @@ class KaguraClient:
         3. ``.kagura.json`` (cwd or ``~/``) plus its own env fallback
            (existing legacy behavior).
 
+        Each credential is sent only to a URL from its own source unless
+        ``mcp_url`` is given: an explicit ``api_key`` to the default,
+        ``KAGURA_API_KEY`` to ``KAGURA_MCP_URL`` (else the default), an OAuth
+        profile's token to the profile's stored URL, and a ``.kagura.json``
+        ``api_key`` to that same file's ``mcp_url`` (else the default). A
+        ``.kagura.json`` ``mcp_url`` is never used for any other credential.
+
         Args:
             api_key: Explicit Kagura API key. When omitted, the
                 resolution chain above runs.
-            mcp_url: Explicit MCP URL. When omitted, derived from the
-                resolved credential source (OAuth profile, env, or
-                ``.kagura.json``). It may carry memory-cloud's endpoint
+            mcp_url: Explicit MCP URL, used with whichever credential
+                resolves. When omitted, the resolved credential's own URL
+                (see above). It may carry memory-cloud's endpoint
                 query, which every MCP request sends. ``?profile=<name>`` /
                 ``?tools=a,b`` (v0.73.0+) and ``?add_tools=a,b`` (v0.129.0+)
                 choose what ``tools/list`` (:meth:`get_tool_definitions`)

@@ -117,3 +117,41 @@ def test_invalid_json_home():
 
         with pytest.raises(ValueError, match="Invalid JSON"):
             load_config()
+
+
+def test_loaded_config_names_the_file_it_came_from(tmp_path, monkeypatch):
+    """``path`` is the .kagura.json read (cwd first, then home); None for the env fallback."""
+    home, cwd = tmp_path / "home", tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(cwd)
+
+    assert getattr(load_config(), "path", "missing") is None
+
+    (home / ".kagura.json").write_text('{"mcp_url": "https://h.example/mcp"}', encoding="utf-8")
+    assert load_config().path == home / ".kagura.json"  # type: ignore[attr-defined]
+
+    (cwd / ".kagura.json").write_text('{"mcp_url": "https://c.example/mcp"}', encoding="utf-8")
+    cfg = load_config()
+    assert cfg.path == cwd / ".kagura.json"  # type: ignore[attr-defined]
+    assert json.loads(json.dumps(cfg)) == {"mcp_url": "https://c.example/mcp"}
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"api_key": "k", "mcp_url": "https://f.example/mcp"}, ("k", "https://f.example/mcp")),
+        ({"api_key": "k"}, ("k", None)),
+        ({"api_key": "k", "mcp_url": "  "}, ("k", None)),
+        ({"mcp_url": "https://f.example/mcp"}, (None, None)),
+        ({"api_key": "  ", "mcp_url": "https://f.example/mcp"}, (None, None)),
+        ({}, (None, None)),
+    ],
+)
+def test_config_credential_keeps_the_file_url_with_the_file_key(config, expected):
+    """A .kagura.json mcp_url is only handed out together with that file's usable key."""
+    from kagura_memory._auth import _config_credential
+
+    assert _config_credential(config) == expected

@@ -1,14 +1,24 @@
-"""Which MCP URL each CLI client-construction path sends a credential to.
+"""Which MCP URL each client-construction path sends a credential to.
 
-A credential goes only to the URL that belongs with it: an OAuth profile's
-token to the profile's stored ``mcp_url``, a static key to the URL configured
-next to it (``.kagura.json`` / ``KAGURA_MCP_URL``) or the built-in default.
-``load_config`` fills in that default when neither is set, and the default
-must never pull an OAuth profile's token away from the profile's server.
+A credential is only sent to a URL from the same source, or to one the caller
+passed explicitly (a constructor argument, or a flag such as ``--mcp-url``):
+
+- an explicit ``api_key`` argument: the explicit ``mcp_url``, else the default;
+- ``KAGURA_API_KEY``: the explicit ``mcp_url``, else ``KAGURA_MCP_URL``, else
+  the default; never a ``.kagura.json`` ``mcp_url`` (working directory or home);
+- an OAuth profile's token: the explicit ``mcp_url``, else the profile's stored
+  one; never a ``.kagura.json`` ``mcp_url`` or ``KAGURA_MCP_URL``;
+- a ``.kagura.json`` ``api_key``: that same file's ``mcp_url``, else the
+  default. A blank ``api_key`` is no key, and its file's ``mcp_url`` goes with
+  no other credential.
+
+A ``.kagura.json`` value the CLI reads and passes on is not explicit. When the
+file's ``mcp_url`` is not used and differs from the URL that is, the CLI says so
+in one line on stderr (never the key); library code prints nothing.
 
 Every test runs against a throwaway home and working directory with a fake,
 unexpired OAuth profile, real ``load_config`` / ``_resolve_auth``, and no
-network: the end-to-end test swaps httpx's transport for a recorder.
+network: the end-to-end tests swap httpx's transport for a recorder.
 """
 
 from __future__ import annotations
@@ -24,7 +34,7 @@ import httpx
 import pytest
 from click.testing import CliRunner
 
-from kagura_memory import KaguraClient, cli
+from kagura_memory import KaguraClient, MemoryClient, cli
 from kagura_memory._auth import _DEFAULT_MCP_URL, _OAuthAuth, reset_profile_warnings
 from kagura_memory._http import base_url_from_mcp
 from kagura_memory.auth.credentials import (
@@ -34,17 +44,21 @@ from kagura_memory.auth.credentials import (
     save_credentials_file,
 )
 from kagura_memory.config import load_config
+from kagura_memory.doctor import _check_auth
 
 from .conftest import make_oauth_creds
 
 PROFILE_URL = "https://profile.example.test/mcp"
 FILE_URL = "https://file.example.test/mcp"
+HOME_FILE_URL = "https://homefile.example.test/mcp"
 ENV_URL = "https://env.example.test/mcp"
+EXPLICIT_URL = "https://explicit.example.test/mcp"
 DEFAULT_URL = _DEFAULT_MCP_URL
 
 PROFILE_TOKEN = "atok-profile-fake"
 ENV_KEY = "kagura_env-key-fake"
 FILE_KEY = "kagura_file-key-fake"
+EXPLICIT_KEY = "kagura_explicit-key-fake"
 WORKSPACE_ID = "00000000-0000-0000-0000-0000000000aa"
 
 _KAGURA_ENV = (
@@ -99,30 +113,53 @@ def _save_profile(world: World) -> None:
     save_credentials_file(cf, world.credentials)
 
 
+def _write_kagura_json(where: Path, data: dict[str, Any]) -> None:
+    (where / ".kagura.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+# Credential sources. The OAuth profile is present in every cell but the
+# ``*_only`` ones, so the static-key cells also check whether a static key
+# outranks it and which URL it keeps.
+_CREDS = (
+    "oauth",
+    "env_key",
+    "env_key_blank_file_key",  # KAGURA_API_KEY + a whitespace-only .kagura.json api_key
+    "file_key",
+    "file_key_only",
+    "file_key_and_env_key_only",
+)
+# URL sources: none at all, a .kagura.json mcp_url in the working directory or
+# in home, or KAGURA_MCP_URL.
+_URLS = ("none", "file", "home_file", "env")
+
+
 def _arrange(world: World, monkeypatch: pytest.MonkeyPatch, cred: str, url: str) -> None:
     """Set up one credential source x URL source cell.
 
-    The OAuth profile is present in every cell but ``file_key_only``, so the
-    static-key cells also check whether a static key outranks it and which
-    URL it keeps.
+    A .kagura.json api_key and mcp_url always share one file: the home file
+    for ``home_file``, the working directory's otherwise.
     """
-    if cred != "file_key_only":
+    if not cred.endswith("_only"):
         _save_profile(world)
     kagura_json: dict[str, Any] = {}
-    if cred == "env_key":
+    if cred in ("env_key", "env_key_blank_file_key", "file_key_and_env_key_only"):
         monkeypatch.setenv("KAGURA_API_KEY", ENV_KEY)
-    elif cred in ("file_key", "file_key_only"):
+    if cred == "env_key_blank_file_key":
+        kagura_json["api_key"] = "   "
+    elif cred in ("file_key", "file_key_only", "file_key_and_env_key_only"):
         kagura_json["api_key"] = FILE_KEY
     else:
-        assert cred == "oauth"
+        assert cred in ("oauth", "env_key")
     if url == "file":
         kagura_json["mcp_url"] = FILE_URL
+    elif url == "home_file":
+        kagura_json["mcp_url"] = HOME_FILE_URL
     elif url == "env":
         monkeypatch.setenv("KAGURA_MCP_URL", ENV_URL)
     else:
         assert url == "none"
     if kagura_json:
-        (world.cwd / ".kagura.json").write_text(json.dumps(kagura_json), encoding="utf-8")
+        _write_kagura_json(world.home if url == "home_file" else world.cwd, kagura_json)
 
 
 def _mcp_client(client: KaguraClient) -> tuple[str, str]:
@@ -131,6 +168,10 @@ def _mcp_client(client: KaguraClient) -> tuple[str, str]:
     else:
         cred = client._client.headers["Authorization"].removeprefix("Bearer ")
     return client.mcp_url, cred
+
+
+def _closed(client: Any) -> None:
+    asyncio.run(client.close())
 
 
 def _via_run_client_command() -> tuple[str, str]:
@@ -149,11 +190,28 @@ def _via_get_kagura_client() -> tuple[str, str]:
     try:
         return _mcp_client(client)
     finally:
-        asyncio.run(client.close())
+        _closed(client)
 
 
 def _via_resolve_cli_auth() -> tuple[str, str]:
     auth = cli._resolve_cli_auth(load_config())
+    if isinstance(auth, _OAuthAuth):
+        return auth.mcp_url, "oauth"
+    return auth.mcp_url, auth.api_key
+
+
+def _via_doctor() -> tuple[str, str]:
+    _checks, auth = _check_auth(load_config())
+    assert auth is not None
+    if isinstance(auth, _OAuthAuth):
+        return auth.mcp_url, "oauth"
+    return auth.mcp_url, auth.api_key
+
+
+def _via_harness_export() -> tuple[str, str]:
+    from kagura_memory.setup_harness import _export_auth
+
+    auth = _export_auth(None, None)
     if isinstance(auth, _OAuthAuth):
         return auth.mcp_url, "oauth"
     return auth.mcp_url, auth.api_key
@@ -175,7 +233,7 @@ def _via_resource_client() -> tuple[str, str]:
     try:
         return _rest(client)
     finally:
-        asyncio.run(client.close())
+        _closed(client)
 
 
 def _via_files_command() -> tuple[str, str]:
@@ -198,13 +256,30 @@ def _via_workspace_command() -> tuple[str, str]:
     return seen[0]
 
 
+def _via_secret_client() -> tuple[str, str]:
+    secrets_cli = pytest.importorskip("kagura_memory.secrets.cli")
+    client = secrets_cli._get_secret_client()
+    try:
+        return _rest(client)
+    finally:
+        _closed(client)
+
+
 def _via_library() -> tuple[str, str]:
     """``KaguraClient()`` — what a library user and ``kagura files upload``'s memory write get."""
     client = KaguraClient()
     try:
         return _mcp_client(client)
     finally:
-        asyncio.run(client.close())
+        _closed(client)
+
+
+def _via_library_rest() -> tuple[str, str]:
+    client = MemoryClient.from_mcp_url()
+    try:
+        return _rest(client)
+    finally:
+        _closed(client)
 
 
 # Paths that build a KaguraClient (MCP URL) and the REST paths (base URL).
@@ -212,51 +287,98 @@ _MCP_PATHS: dict[str, Callable[[], tuple[str, str]]] = {
     "run_client_command": _via_run_client_command,
     "get_kagura_client": _via_get_kagura_client,
     "resolve_cli_auth": _via_resolve_cli_auth,
+    "doctor": _via_doctor,
+    "harness_export": _via_harness_export,
     "library": _via_library,
 }
 _REST_PATHS: dict[str, Callable[[], tuple[str, str]]] = {
     "resource_client": _via_resource_client,
     "files_command": _via_files_command,
     "workspace_command": _via_workspace_command,
+    "secret_client": _via_secret_client,
+    "library_rest": _via_library_rest,
+}
+# The CLI paths that print the notice; the library paths print nothing.
+_CLI_PATHS = {
+    "run_client_command",
+    "get_kagura_client",
+    "resolve_cli_auth",
+    "harness_export",
+    "resource_client",
+    "files_command",
+    "workspace_command",
+    "secret_client",
 }
 
-# The commands that pass load_config's api_key to KaguraClient (so a
-# .kagura.json key outranks a profile there) and, with a static key, its URL.
-# The rest leave both to _resolve_auth (env key > OAuth profile > .kagura.json),
-# which pairs KAGURA_API_KEY with KAGURA_MCP_URL only.
+# The commands that pass .kagura.json's api_key to KaguraClient (so a usable
+# .kagura.json key outranks KAGURA_API_KEY and a profile there) together with
+# that same file's mcp_url. The rest leave both to _resolve_auth
+# (KAGURA_API_KEY > OAuth profile > .kagura.json).
 _FORWARDS_CONFIG = {"run_client_command", "get_kagura_client"}
 
 _Dest = tuple[str, str]  # (credential sent, MCP URL)
 
 # (credential source, URL source) -> (forwarding paths, resolver paths).
-# ``none`` is no .kagura.json mcp_url and no KAGURA_MCP_URL: load_config then
-# fills in the default URL, which must never take an OAuth token elsewhere.
 _CELLS: dict[tuple[str, str], tuple[_Dest, _Dest]] = {
     # An OAuth profile's token always goes to the profile's own URL.
     ("oauth", "none"): (("oauth", PROFILE_URL), ("oauth", PROFILE_URL)),
     ("oauth", "file"): (("oauth", PROFILE_URL), ("oauth", PROFILE_URL)),
+    ("oauth", "home_file"): (("oauth", PROFILE_URL), ("oauth", PROFILE_URL)),
     ("oauth", "env"): (("oauth", PROFILE_URL), ("oauth", PROFILE_URL)),
-    # KAGURA_API_KEY outranks the profile and keeps its URL.
+    # KAGURA_API_KEY outranks the profile and goes to KAGURA_MCP_URL or the
+    # default, never to a .kagura.json mcp_url.
     ("env_key", "none"): ((ENV_KEY, DEFAULT_URL), (ENV_KEY, DEFAULT_URL)),
-    ("env_key", "file"): ((ENV_KEY, FILE_URL), (ENV_KEY, DEFAULT_URL)),
+    ("env_key", "file"): ((ENV_KEY, DEFAULT_URL), (ENV_KEY, DEFAULT_URL)),
+    ("env_key", "home_file"): ((ENV_KEY, DEFAULT_URL), (ENV_KEY, DEFAULT_URL)),
     ("env_key", "env"): ((ENV_KEY, ENV_URL), (ENV_KEY, ENV_URL)),
-    # .kagura.json's api_key goes with .kagura.json's mcp_url (or the default);
-    # on the resolver paths the profile outranks it.
+    # A blank .kagura.json api_key is no key: its file's mcp_url does not move
+    # to KAGURA_API_KEY, which resolves next.
+    ("env_key_blank_file_key", "none"): ((ENV_KEY, DEFAULT_URL), (ENV_KEY, DEFAULT_URL)),
+    ("env_key_blank_file_key", "file"): ((ENV_KEY, DEFAULT_URL), (ENV_KEY, DEFAULT_URL)),
+    ("env_key_blank_file_key", "home_file"): ((ENV_KEY, DEFAULT_URL), (ENV_KEY, DEFAULT_URL)),
+    ("env_key_blank_file_key", "env"): ((ENV_KEY, ENV_URL), (ENV_KEY, ENV_URL)),
+    # .kagura.json's api_key goes with .kagura.json's mcp_url (or the default,
+    # never KAGURA_MCP_URL); on the resolver paths the profile outranks it.
     ("file_key", "none"): ((FILE_KEY, DEFAULT_URL), ("oauth", PROFILE_URL)),
     ("file_key", "file"): ((FILE_KEY, FILE_URL), ("oauth", PROFILE_URL)),
+    ("file_key", "home_file"): ((FILE_KEY, HOME_FILE_URL), ("oauth", PROFILE_URL)),
     ("file_key", "env"): ((FILE_KEY, DEFAULT_URL), ("oauth", PROFILE_URL)),
     ("file_key_only", "none"): ((FILE_KEY, DEFAULT_URL), (FILE_KEY, DEFAULT_URL)),
     ("file_key_only", "file"): ((FILE_KEY, FILE_URL), (FILE_KEY, FILE_URL)),
+    ("file_key_only", "home_file"): ((FILE_KEY, HOME_FILE_URL), (FILE_KEY, HOME_FILE_URL)),
     ("file_key_only", "env"): ((FILE_KEY, DEFAULT_URL), (FILE_KEY, DEFAULT_URL)),
+    # Both static keys: the forwarding paths rank the file's key first, the
+    # resolver paths KAGURA_API_KEY; each keeps its own URL.
+    ("file_key_and_env_key_only", "none"): ((FILE_KEY, DEFAULT_URL), (ENV_KEY, DEFAULT_URL)),
+    ("file_key_and_env_key_only", "file"): ((FILE_KEY, FILE_URL), (ENV_KEY, DEFAULT_URL)),
+    ("file_key_and_env_key_only", "home_file"): (
+        (FILE_KEY, HOME_FILE_URL),
+        (ENV_KEY, DEFAULT_URL),
+    ),
+    ("file_key_and_env_key_only", "env"): ((FILE_KEY, DEFAULT_URL), (ENV_KEY, ENV_URL)),
 }
+assert set(_CELLS) == {(c, u) for c in _CREDS for u in _URLS}
+
+_FILE_URL_OF = {"file": FILE_URL, "home_file": HOME_FILE_URL}
+
+
+def _expected(path: str, cred: str, url: str) -> _Dest:
+    forwarding, resolver = _CELLS[(cred, url)]
+    return forwarding if path in _FORWARDS_CONFIG else resolver
+
+
+def _notice_expected(path: str, cred: str, url: str) -> bool:
+    """A CLI path names an unused .kagura.json mcp_url that differs from the URL used."""
+    if path not in _CLI_PATHS or url not in _FILE_URL_OF:
+        return False
+    return _expected(path, cred, url)[1] != _FILE_URL_OF[url]
 
 
 @pytest.mark.parametrize(("cred", "url"), list(_CELLS))
 @pytest.mark.parametrize("path", list(_MCP_PATHS))
 def test_mcp_destination(world, monkeypatch, capsys, path, cred, url):
     _arrange(world, monkeypatch, cred, url)
-    forwarding, resolver = _CELLS[(cred, url)]
-    expected_cred, expected_url = forwarding if path in _FORWARDS_CONFIG else resolver
+    expected_cred, expected_url = _expected(path, cred, url)
     assert _MCP_PATHS[path]() == (expected_url, expected_cred)
 
 
@@ -264,8 +386,113 @@ def test_mcp_destination(world, monkeypatch, capsys, path, cred, url):
 @pytest.mark.parametrize("path", list(_REST_PATHS))
 def test_rest_destination(world, monkeypatch, capsys, path, cred, url):
     _arrange(world, monkeypatch, cred, url)
-    expected_cred, expected_url = _CELLS[(cred, url)][1]
+    expected_cred, expected_url = _expected(path, cred, url)
     assert _REST_PATHS[path]() == (base_url_from_mcp(expected_url), expected_cred)
+
+
+# ---------------------------------------------------------------------------
+# Library: explicit constructor arguments
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("cred", "url"), list(_CELLS))
+def test_library_explicit_api_key_goes_to_the_default_or_explicit_url(
+    world, monkeypatch, capsys, cred, url
+):
+    """``KaguraClient(api_key=...)``: the explicit ``mcp_url``, else the default;
+    no URL from the environment or a .kagura.json."""
+    _arrange(world, monkeypatch, cred, url)
+
+    for kwargs, expected_url in (({}, DEFAULT_URL), ({"mcp_url": EXPLICIT_URL}, EXPLICIT_URL)):
+        client = KaguraClient(api_key=EXPLICIT_KEY, **kwargs)
+        try:
+            assert _mcp_client(client) == (expected_url, EXPLICIT_KEY)
+        finally:
+            _closed(client)
+        rest = MemoryClient.from_mcp_url(api_key=EXPLICIT_KEY, **kwargs)
+        try:
+            assert _rest(rest) == (base_url_from_mcp(expected_url), EXPLICIT_KEY)
+        finally:
+            _closed(rest)
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(("cred", "url"), list(_CELLS))
+def test_library_explicit_mcp_url_goes_with_whichever_credential_resolves(
+    world, monkeypatch, capsys, cred, url
+):
+    """``KaguraClient(mcp_url=...)`` written by the caller is explicit: the
+    resolved credential (same precedence as without it) goes there."""
+    _arrange(world, monkeypatch, cred, url)
+    expected_cred = _CELLS[(cred, url)][1][0]
+
+    client = KaguraClient(mcp_url=EXPLICIT_URL)
+    try:
+        assert _mcp_client(client) == (EXPLICIT_URL, expected_cred)
+    finally:
+        _closed(client)
+    assert capsys.readouterr().err == ""
+
+
+# ---------------------------------------------------------------------------
+# The stderr notice when the .kagura.json mcp_url is not used
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("cred", "url"), list(_CELLS))
+@pytest.mark.parametrize("path", sorted({*_MCP_PATHS, *_REST_PATHS} - {"doctor"}))
+def test_unused_config_url_notice(world, monkeypatch, capsys, path, cred, url):
+    """One stderr line on the CLI paths when the file's mcp_url is not used and
+    differs from the URL used; never on the library paths; never the key."""
+    _arrange(world, monkeypatch, cred, url)
+    capsys.readouterr()
+
+    {**_MCP_PATHS, **_REST_PATHS}[path]()
+
+    out, err = capsys.readouterr()
+    lines = [line for line in err.splitlines() if ".kagura.json" in line]
+    for secret in (ENV_KEY, FILE_KEY, PROFILE_TOKEN):
+        assert secret not in err
+    if not _notice_expected(path, cred, url):
+        assert lines == []
+        return
+    assert len(lines) == 1, err
+    line = lines[0]
+    assert _FILE_URL_OF[url] in line
+    assert ("~/.kagura.json" if url == "home_file" else "./.kagura.json") in line
+    expected_cred = _expected(path, cred, url)[0]
+    if expected_cred == "oauth":
+        assert "OAuth profile" in line
+        assert f"kagura auth login --server {base_url_from_mcp(_FILE_URL_OF[url])}" in line
+    else:
+        assert expected_cred == ENV_KEY
+        assert "KAGURA_API_KEY" in line and "KAGURA_MCP_URL" in line
+    if path == "run_client_command":
+        assert json.loads(out) == {}  # stdout stays parseable
+
+
+def test_no_notice_when_the_file_url_is_the_url_used(world, monkeypatch, capsys):
+    """KAGURA_MCP_URL naming the same server as the file: nothing to say."""
+    monkeypatch.setenv("KAGURA_API_KEY", ENV_KEY)
+    monkeypatch.setenv("KAGURA_MCP_URL", FILE_URL)
+    _write_kagura_json(world.cwd, {"mcp_url": FILE_URL + "/"})
+
+    assert _via_run_client_command() == (FILE_URL, ENV_KEY)
+    assert _via_resolve_cli_auth() == (FILE_URL, ENV_KEY)
+    assert ".kagura.json" not in capsys.readouterr().err
+
+
+def test_doctor_reports_the_unused_config_url(world, monkeypatch):
+    monkeypatch.setenv("KAGURA_API_KEY", ENV_KEY)
+    _write_kagura_json(world.cwd, {"mcp_url": FILE_URL})
+
+    checks, auth = _check_auth(load_config())
+
+    assert auth is not None and auth.mcp_url == DEFAULT_URL
+    warned = [c for c in checks if c.status == "warn" and FILE_URL in c.message]
+    assert len(warned) == 1
+    assert "KAGURA_MCP_URL" in warned[0].message
+    assert ENV_KEY not in warned[0].message
 
 
 # ---------------------------------------------------------------------------
@@ -312,6 +539,38 @@ def test_oauth_profile_token_goes_to_profile_url_when_no_url_is_configured(
     assert not any(base_url_from_mcp(DEFAULT_URL) in url for url, _ in recorded_requests)
 
 
+@pytest.mark.parametrize("where", ["cwd", "home"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["context", "list"],
+        ["recall", "anything", "-c", WORKSPACE_ID],
+        ["workspace", "list"],
+        ["sleep", "rollback", WORKSPACE_ID, WORKSPACE_ID, "-y"],
+        ["files", "list", "-c", WORKSPACE_ID],
+        ["resource", "list"],
+    ],
+)
+def test_kagura_api_key_never_goes_to_a_kagura_json_url(
+    world, monkeypatch, recorded_requests, command, where
+):
+    """A .kagura.json naming only an mcp_url (a cloned repository's, say) does
+    not decide where KAGURA_API_KEY goes: KAGURA_MCP_URL does, else the default."""
+    _save_profile(world)
+    monkeypatch.setenv("KAGURA_API_KEY", ENV_KEY)
+    _write_kagura_json(world.cwd if where == "cwd" else world.home, {"mcp_url": FILE_URL})
+
+    result = CliRunner().invoke(cli.main, command)
+
+    assert recorded_requests, result.output
+    for url, authorization in recorded_requests:
+        assert url.startswith(base_url_from_mcp(DEFAULT_URL)), url
+        assert authorization == f"Bearer {ENV_KEY}"
+    assert "file.example.test" not in "".join(url for url, _ in recorded_requests)
+    assert result.stderr.count("KAGURA_MCP_URL") == 1
+    assert ENV_KEY not in result.output
+
+
 def test_blank_kagura_api_key_does_not_pull_the_profile_token_to_the_config_url(
     world, monkeypatch, capsys
 ):
@@ -319,7 +578,7 @@ def test_blank_kagura_api_key_does_not_pull_the_profile_token_to_the_config_url(
     it still goes to the profile's URL, not .kagura.json's."""
     _save_profile(world)
     monkeypatch.setenv("KAGURA_API_KEY", "   ")
-    (world.cwd / ".kagura.json").write_text(json.dumps({"mcp_url": FILE_URL}), encoding="utf-8")
+    _write_kagura_json(world.cwd, {"mcp_url": FILE_URL})
 
     assert _via_run_client_command() == (PROFILE_URL, "oauth")
     assert _via_get_kagura_client() == (PROFILE_URL, "oauth")
@@ -331,9 +590,7 @@ def test_blank_kagura_json_api_key_does_not_pull_the_profile_token_to_its_url(
     """A whitespace-only .kagura.json api_key is skipped the same way: the
     forwarding paths send the profile's token to the profile's URL."""
     _save_profile(world)
-    (world.cwd / ".kagura.json").write_text(
-        json.dumps({"api_key": " ", "mcp_url": FILE_URL}), encoding="utf-8"
-    )
+    _write_kagura_json(world.cwd, {"api_key": " ", "mcp_url": FILE_URL})
 
     assert _via_run_client_command() == (PROFILE_URL, "oauth")
     assert _via_get_kagura_client() == (PROFILE_URL, "oauth")
@@ -345,20 +602,22 @@ def test_blank_kagura_json_api_key_does_not_pull_the_profile_token_to_its_url(
         pytest.param("   ", None, id="blank-env-key"),
         pytest.param(None, {"api_key": " "}, id="blank-file-key"),
         pytest.param(None, {"api_key": " ", "mcp_url": FILE_URL}, id="blank-file-key-with-url"),
+        pytest.param(ENV_KEY, {"mcp_url": FILE_URL}, id="env-key-with-file-url"),
     ],
 )
 @pytest.mark.parametrize("archive", [[], ["--no-archive"]], ids=["archive", "no-archive"])
-def test_ingest_with_a_blank_key_sends_nothing(
+def test_ingest_without_a_usable_file_key_sends_nothing(
     world, monkeypatch, recorded_requests, env_key, kagura_json, archive
 ):
-    """`kagura ingest` takes only a static key. A blank one is refused up
-    front instead of letting the resolver fall through to the OAuth profile
-    while ingest still names its own (default or .kagura.json) URL."""
+    """`kagura ingest` takes only the static key loaded with its config. A blank
+    one is refused up front instead of letting the resolver fall through to the
+    OAuth profile or KAGURA_API_KEY while ingest still names its own (default or
+    .kagura.json) URL."""
     _save_profile(world)
     if env_key is not None:
         monkeypatch.setenv("KAGURA_API_KEY", env_key)
     if kagura_json is not None:
-        (world.cwd / ".kagura.json").write_text(json.dumps(kagura_json), encoding="utf-8")
+        _write_kagura_json(world.cwd, kagura_json)
     doc = world.cwd / "doc.txt"
     doc.write_text("hello", encoding="utf-8")
 
@@ -366,4 +625,72 @@ def test_ingest_with_a_blank_key_sends_nothing(
 
     assert result.exit_code != 0
     assert "No API key found" in result.output
+    assert recorded_requests == []
+
+
+# ---------------------------------------------------------------------------
+# kagura setup claude: the project's .kagura.json
+# ---------------------------------------------------------------------------
+
+
+def _setup(*args: str) -> Any:
+    return CliRunner().invoke(
+        cli.main,
+        ["setup", "claude", "-y", "--context-id", WORKSPACE_ID, "--project-dir", ".", *args],
+    )
+
+
+@pytest.mark.parametrize("file_key", [None, FILE_KEY, " "], ids=["no-key", "key", "blank-key"])
+def test_setup_api_key_flag_does_not_take_the_project_file_url(world, recorded_requests, file_key):
+    """``--api-key`` without ``--mcp-url``: the project .kagura.json's mcp_url is
+    not explicit, so the key is not sent there; -y asks for --mcp-url."""
+    kagura_json: dict[str, Any] = {"mcp_url": FILE_URL}
+    if file_key is not None:
+        kagura_json["api_key"] = file_key
+    _write_kagura_json(world.cwd, kagura_json)
+
+    result = _setup("--api-key", EXPLICIT_KEY)
+
+    assert result.exit_code != 0
+    assert recorded_requests == []
+    assert "--mcp-url" in result.output
+    notice = [line for line in result.stderr.splitlines() if FILE_URL in line]
+    assert len(notice) == 1 and "./.kagura.json" in notice[0]
+    assert EXPLICIT_KEY not in result.output
+    assert json.loads((world.cwd / ".kagura.json").read_text(encoding="utf-8")) == kagura_json
+    assert not (world.cwd / ".mcp.json").exists()
+
+
+def test_setup_api_key_flag_goes_to_the_mcp_url_flag(world, recorded_requests):
+    _write_kagura_json(world.cwd, {"mcp_url": FILE_URL})
+
+    _setup("--api-key", EXPLICIT_KEY, "--mcp-url", EXPLICIT_URL)
+
+    assert recorded_requests
+    for url, authorization in recorded_requests:
+        assert url.startswith(EXPLICIT_URL), url
+        assert authorization == f"Bearer {EXPLICIT_KEY}"
+
+
+def test_setup_file_key_goes_to_its_own_file_url(world, recorded_requests):
+    """Both from the project .kagura.json: the pair is kept."""
+    _write_kagura_json(world.cwd, {"api_key": FILE_KEY, "mcp_url": FILE_URL})
+
+    result = _setup()
+
+    assert recorded_requests, result.output
+    for url, authorization in recorded_requests:
+        assert url.startswith(FILE_URL), url
+        assert authorization == f"Bearer {FILE_KEY}"
+    assert ".kagura.json" not in result.stderr
+
+
+def test_setup_blank_file_key_is_no_key(world, recorded_requests):
+    """A blank api_key next to the file's mcp_url: -y has no key, nothing is sent."""
+    _write_kagura_json(world.cwd, {"api_key": " ", "mcp_url": FILE_URL})
+
+    result = _setup()
+
+    assert result.exit_code != 0
+    assert "--api-key" in result.output
     assert recorded_requests == []

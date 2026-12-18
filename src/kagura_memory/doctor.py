@@ -14,7 +14,13 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal
 
-from ._auth import _SOURCE_LABEL, _OAuthAuth, _resolve_auth, _StaticAuth
+from ._auth import (
+    _SOURCE_LABEL,
+    _OAuthAuth,
+    _resolve_config_auth,
+    _StaticAuth,
+    _unused_config_url_notice,
+)
 from ._http import mcp_url_tool_view, validate_https_url
 from ._version import meets_minimum, parse_version
 from .auth.cli import _redact_token
@@ -268,12 +274,7 @@ def _check_auth(
     config_key = _configured_api_key(config, project_dir=project_dir)
 
     try:
-        resolved = _resolve_auth(
-            api_key=None,
-            mcp_url=None,
-            profile=profile,
-            config=config,
-        )
+        resolved = _resolve_config_auth(config, profile=profile)
     except KaguraAuthError as exc:
         checks.append(
             DoctorCheck(
@@ -309,6 +310,18 @@ def _check_auth(
         checks.append(_check_api_key_shape(resolved.api_key, resolved.source))
 
     checks.extend(_check_api_key_presence(config_key=config_key, env_key=env_key))
+
+    # A .kagura.json mcp_url goes only with that file's api_key; say so when
+    # the effective credential goes elsewhere (the CLI says it on stderr).
+    if notice := _unused_config_url_notice(config, resolved):
+        checks.append(
+            DoctorCheck(
+                section="auth",
+                status="warn",
+                message=notice.removeprefix("kagura: "),
+                details={"config_mcp_url": config.get("mcp_url"), "mcp_url": resolved.mcp_url},
+            )
+        )
 
     if env_key and oauth_creds is not None and resolved.__class__ is _StaticAuth:
         checks.append(

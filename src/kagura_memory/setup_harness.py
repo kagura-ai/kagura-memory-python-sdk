@@ -78,7 +78,15 @@ from urllib.parse import quote_plus, urlsplit, urlunsplit
 
 import click
 
-from ._auth import _SOURCE_LABEL, _OAuthAuth, _resolve_auth, _resolve_profile_auth, _StaticAuth
+from ._auth import (
+    _SOURCE_LABEL,
+    _OAuthAuth,
+    _resolve_auth,
+    _resolve_config_auth,
+    _resolve_profile_auth,
+    _StaticAuth,
+    _unused_config_url_notice,
+)
 from ._guardrail_export import has_guardrail_block, write_guardrail_block
 from ._http import (
     base_url_from_mcp,
@@ -1232,7 +1240,10 @@ def _export_auth(profile: str | None, entry_url: str | None) -> _StaticAuth | _O
         if profile is not None:
             auth: _StaticAuth | _OAuthAuth = _resolve_profile_auth(profile)
         else:
-            auth = _resolve_auth(api_key=None, mcp_url=None, profile=None)
+            config = load_config()
+            auth = _resolve_config_auth(config)
+            if notice := _unused_config_url_notice(config, auth):
+                click.echo(notice, err=True)
     except KaguraAuthError as e:
         raise click.ClickException(
             f"The AGENTS.md export has no credential: {_exc_message(e)}"
