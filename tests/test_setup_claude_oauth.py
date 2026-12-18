@@ -277,11 +277,26 @@ class TestWriteKaguraConfigOAuth:
         (project_dir / ".kagura.json").write_text(json.dumps(existing))
         _write_kagura_config_oauth(project_dir, "https://x/mcp", "ctx-2")
         data = json.loads((project_dir / ".kagura.json").read_text())
-        # OAuth path never rewrites api_key, but also does not delete a pre-existing one
-        # (the OAuth profile still wins in the credential-resolution order).
+        # OAuth path never rewrites api_key, and does not delete a pre-existing one;
+        # that key keeps its own (here: no, so the default) mcp_url.
         assert data["api_key"] == "kagura_old"
+        assert "mcp_url" not in data
         assert data["model"] == "gpt-5.4-nano"
         assert data["context_id"] == "ctx-2"
+
+    def test_existing_key_keeps_its_mcp_url(self, project_dir: Path) -> None:
+        existing = {"api_key": "kagura_old", "mcp_url": "https://old/mcp"}
+        (project_dir / ".kagura.json").write_text(json.dumps(existing))
+        _write_kagura_config_oauth(project_dir, "https://x/mcp", "ctx-3")
+        data = json.loads((project_dir / ".kagura.json").read_text())
+        assert data == {**existing, "context_id": "ctx-3"}
+
+    def test_blank_existing_key_does_not_hold_the_url(self, project_dir: Path) -> None:
+        existing = {"api_key": " ", "mcp_url": "https://old/mcp"}
+        (project_dir / ".kagura.json").write_text(json.dumps(existing))
+        _write_kagura_config_oauth(project_dir, "https://x/mcp", "ctx-4")
+        data = json.loads((project_dir / ".kagura.json").read_text())
+        assert data["mcp_url"] == "https://x/mcp"
 
 
 # =============================================================================

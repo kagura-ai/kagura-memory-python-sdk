@@ -167,7 +167,8 @@ def _prompt_api_key(existing: str | None, non_interactive: bool) -> str:
     if existing:
         masked = f"{existing[:8]}...{existing[-4:]}" if len(existing) > 12 else existing
         click.echo(f"  Existing key: {masked}")
-    value = click.prompt("Kagura API Key", default=existing or "")
+    # The masked line above stands in for the default: never echo the key itself.
+    value = click.prompt("Kagura API Key", default=existing or "", show_default=False)
     return _validate_not_empty(value, "API Key")
 
 
@@ -1373,10 +1374,12 @@ def run_setup_claude(
     existing_config = LoadedConfig(_read_json_safe(config_path), path=config_path)
 
     # 1-2. API key and MCP URL. The file's mcp_url is used only with the
-    # file's own usable api_key: with --api-key (or no usable key in the file)
-    # the URL is --mcp-url or a prompt, never the file's.
+    # file's own usable api_key: with --api-key, a key typed at the prompt
+    # that is not the file's, or no usable key in the file, the URL is
+    # --mcp-url or a prompt with no default, never the file's.
     file_key, file_url = _config_credential(existing_config)
-    if api_key or file_key is None:
+    resolved_api_key = _prompt_api_key(api_key or file_key, non_interactive)
+    if api_key or file_key is None or resolved_api_key != file_key:
         if mcp_url is None and (
             notice := _unused_config_url_notice(
                 existing_config, _StaticAuth(api_key="", mcp_url="", source="explicit")
@@ -1384,7 +1387,6 @@ def run_setup_claude(
         ):
             click.echo(notice, err=True)
         file_url = None
-    resolved_api_key = _prompt_api_key(api_key or file_key, non_interactive)
     resolved_mcp_url = _prompt_mcp_url(mcp_url or file_url, non_interactive)
 
     # 3. Where the entry goes — settled before any request or write
@@ -1484,12 +1486,23 @@ def _write_kagura_config_oauth(project_dir: Path, mcp_url: str, context_id: str)
     the OAuth profile from ``~/.kagura/credentials.json`` automatically and
     send its token to the profile's own stored URL, not to this ``mcp_url``
     (a ``.kagura.json`` ``mcp_url`` goes only with that file's ``api_key``).
-    Any pre-existing ``api_key`` in the file is left untouched; the MCP
-    commands rank it above the profile and would send it here.
+
+    A usable ``api_key`` already in the file is left untouched, and so is the
+    file's ``mcp_url`` (or its absence): the key keeps the URL it came with
+    instead of being paired with the profile's server. The MCP commands rank
+    that key above the profile, so one line on stderr says so.
     """
     path = project_dir / ".kagura.json"
     existing = _read_json_safe(path)
-    existing["mcp_url"] = mcp_url
+    if _config_credential(existing)[0] is None:
+        existing["mcp_url"] = mcp_url
+    else:
+        click.echo(
+            f"kagura: {path} keeps its api_key and that key's own mcp_url; kagura "
+            "commands use that api_key before the OAuth profile, so remove it from the "
+            "file to use the profile.",
+            err=True,
+        )
     existing["context_id"] = context_id
     _write_json(path, existing)
     return path

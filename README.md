@@ -1051,12 +1051,16 @@ commands (`files`, `resource`, `workspace member`, `secret`, `guardrails`) and
 
 To use another server, point the credential itself at it: set `KAGURA_MCP_URL`
 for `KAGURA_API_KEY`, log the profile in against that server
-(`kagura auth login --server https://<host>`), or put the `api_key` in the same
+(`kagura auth login --server https://<host> --profile <name>`), or put the `api_key` in the same
 `.kagura.json` as its `mcp_url`. When a `.kagura.json` `mcp_url` is not used
 and differs from the URL that is, the CLI prints one line on stderr (never the
 key) and `kagura doctor` reports it as a warning; library code prints nothing.
-`kagura setup claude --api-key` writes the entry for `--mcp-url` (or the URL
-you type at the prompt), not the project `.kagura.json`'s `mcp_url`.
+`kagura setup claude` uses the project `.kagura.json`'s `mcp_url` only with
+that file's own `api_key`: with `--api-key`, or a different key typed at the
+prompt, it writes the entry for `--mcp-url` (or the URL you type at the prompt,
+which then has no default). `kagura setup claude --profile` leaves the file's
+`mcp_url` alone when the file holds an `api_key`, so that key keeps its own
+URL; remove the key from the file for the CLI to use the profile.
 
 ### Diagnostics (`kagura doctor`)
 

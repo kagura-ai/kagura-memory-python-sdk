@@ -165,6 +165,8 @@ class _OAuthAuth:
     oauth: KaguraOAuth
     mcp_url: str
     workspace_id: str | None
+    # The profile's name in credentials.json, for messages that name it.
+    profile: str | None = None
 
 
 def _usable_key(key: str | None) -> TypeGuard[str]:
@@ -257,7 +259,10 @@ def _unused_config_url_notice(
         from ._http import base_url_from_mcp  # local: _http must not import _auth either
 
         who = "the OAuth profile's token"
-        fix = f"log the profile in there (kagura auth login --server {base_url_from_mcp(file_url)})"
+        login = f"kagura auth login --server {base_url_from_mcp(file_url)}"
+        if resolved.profile:
+            login += f" --profile {resolved.profile}"
+        fix = f"log the profile in there ({login})"
     elif resolved.source == "env":
         who = "KAGURA_API_KEY"
         fix = "set KAGURA_MCP_URL to it"
@@ -331,6 +336,7 @@ def _resolve_auth(
             oauth=KaguraOAuth(state),
             mcp_url=mcp_url or state.credentials.mcp_url,
             workspace_id=state.credentials.workspace_id,
+            profile=state.profile_name,
         )
     if target_profile:
         # An explicit profile name (via arg or KAGURA_PROFILE env) was
@@ -387,4 +393,5 @@ def _resolve_profile_auth(profile: str) -> _OAuthAuth:
         oauth=KaguraOAuth(state),
         mcp_url=state.credentials.mcp_url,
         workspace_id=state.credentials.workspace_id,
+        profile=state.profile_name,
     )

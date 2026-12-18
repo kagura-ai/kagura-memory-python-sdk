@@ -463,7 +463,8 @@ def test_unused_config_url_notice(world, monkeypatch, capsys, path, cred, url):
     expected_cred = _expected(path, cred, url)[0]
     if expected_cred == "oauth":
         assert "OAuth profile" in line
-        assert f"kagura auth login --server {base_url_from_mcp(_FILE_URL_OF[url])}" in line
+        login = f"kagura auth login --server {base_url_from_mcp(_FILE_URL_OF[url])}"
+        assert f"{login} --profile default" in line
     else:
         assert expected_cred == ENV_KEY
         assert "KAGURA_API_KEY" in line and "KAGURA_MCP_URL" in line
@@ -694,3 +695,89 @@ def test_setup_blank_file_key_is_no_key(world, recorded_requests):
     assert result.exit_code != 0
     assert "--api-key" in result.output
     assert recorded_requests == []
+    # No key was given, so there is no "api_key given here" to talk about.
+    assert FILE_URL not in result.stderr
+
+
+def _setup_interactive(typed: str) -> Any:
+    return CliRunner().invoke(
+        cli.main,
+        ["setup", "claude", "--context-id", WORKSPACE_ID, "--project-dir", "."],
+        input=typed + "\n" * 20,
+    )
+
+
+def test_setup_prompt_typed_key_does_not_default_to_the_file_url(world, recorded_requests):
+    """A key typed at the prompt that is not the file's: the file's mcp_url is
+    not offered as the URL default, so Enter there sends nothing and writes
+    nothing."""
+    kagura_json = {"api_key": FILE_KEY, "mcp_url": FILE_URL}
+    _write_kagura_json(world.cwd, kagura_json)
+
+    result = _setup_interactive(f"{EXPLICIT_KEY}\n")
+
+    assert result.exit_code != 0
+    assert recorded_requests == []
+    assert f"[{FILE_URL}]" not in result.output
+    notice = [line for line in result.stderr.splitlines() if FILE_URL in line]
+    assert len(notice) == 1 and "--mcp-url" in notice[0]
+    assert EXPLICIT_KEY not in result.stderr
+    assert json.loads((world.cwd / ".kagura.json").read_text(encoding="utf-8")) == kagura_json
+    assert not (world.cwd / ".mcp.json").exists()
+
+
+def test_setup_prompt_typed_key_goes_to_the_typed_url(world, recorded_requests):
+    _write_kagura_json(world.cwd, {"api_key": FILE_KEY, "mcp_url": FILE_URL})
+
+    _setup_interactive(f"{EXPLICIT_KEY}\n{EXPLICIT_URL}\n")
+
+    assert recorded_requests
+    for url, authorization in recorded_requests:
+        assert url.startswith(EXPLICIT_URL), url
+        assert authorization == f"Bearer {EXPLICIT_KEY}"
+
+
+def test_setup_prompt_keeping_the_file_key_keeps_its_url(world, recorded_requests):
+    """Enter at the key prompt keeps the file's key, and with it the file's URL.
+    The prompt shows the key masked, never in full."""
+    _write_kagura_json(world.cwd, {"api_key": FILE_KEY, "mcp_url": FILE_URL})
+
+    result = _setup_interactive("")
+
+    assert recorded_requests, result.output
+    for url, authorization in recorded_requests:
+        assert url.startswith(FILE_URL), url
+        assert authorization == f"Bearer {FILE_KEY}"
+    assert FILE_KEY not in result.output
+    assert ".kagura.json" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "kagura_json",
+    [
+        pytest.param({"api_key": FILE_KEY, "mcp_url": FILE_URL}, id="key-and-url"),
+        pytest.param({"api_key": FILE_KEY}, id="key-only"),
+    ],
+)
+def test_setup_profile_does_not_pair_the_file_key_with_the_profile_url(
+    world, recorded_requests, capsys, kagura_json
+):
+    """``setup claude --profile`` writes .kagura.json for the OAuth path. A key
+    already in the file keeps its own URL (or the default), so the MCP commands,
+    which rank that key first, do not send it to the profile's server."""
+    from kagura_memory.setup_claude import _write_kagura_config_oauth
+
+    _save_profile(world)
+    _write_kagura_json(world.cwd, kagura_json)
+
+    _write_kagura_config_oauth(world.cwd, PROFILE_URL, WORKSPACE_ID)
+
+    err = capsys.readouterr().err
+    assert "api_key" in err and FILE_KEY not in err
+    data = json.loads((world.cwd / ".kagura.json").read_text(encoding="utf-8"))
+    assert data == {**kagura_json, "context_id": WORKSPACE_ID}
+    CliRunner().invoke(cli.main, ["recall", "anything", "-c", WORKSPACE_ID])
+    assert recorded_requests
+    for url, authorization in recorded_requests:
+        assert url.startswith(kagura_json.get("mcp_url", DEFAULT_URL)), url
+        assert authorization == f"Bearer {FILE_KEY}"
