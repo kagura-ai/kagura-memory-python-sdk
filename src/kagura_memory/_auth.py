@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 from .auth.credentials import KaguraOAuth, get_shared_state, load_credentials_file
 from .config import load_config
@@ -151,6 +151,27 @@ class _OAuthAuth:
     workspace_id: str | None
 
 
+def _usable_key(key: str | None) -> TypeGuard[str]:
+    """True for a key worth sending: set and not blank.
+
+    A blank or whitespace-only key would send ``Authorization: Bearer `` and
+    always 401, so :func:`_resolve_auth` skips it like an unset one.
+    """
+    return bool(key and key.strip())
+
+
+def _static_key_outranks_profile(api_key: str | None) -> bool:
+    """True when :func:`_resolve_auth` given ``api_key`` returns a static key
+    before it looks at any OAuth profile.
+
+    That is the explicit ``api_key`` or ``KAGURA_API_KEY``. When neither is
+    usable, an OAuth profile (if any) supplies the credential, and its token
+    belongs with the profile's stored ``mcp_url``: a caller holding some
+    other URL must pass ``mcp_url=None`` then, so the two stay paired.
+    """
+    return _usable_key(api_key) or _usable_key(os.getenv("KAGURA_API_KEY"))
+
+
 def _resolve_auth(
     *,
     api_key: str | None,
@@ -174,14 +195,14 @@ def _resolve_auth(
     # Empty / whitespace-only api_key is treated the same as None — sending
     # `Authorization: Bearer ` would always 401 and is never what the caller
     # intended; fall through to the env / OAuth / .kagura.json chain instead.
-    if api_key is not None and api_key.strip():
+    if _usable_key(api_key):
         return _StaticAuth(api_key=api_key, mcp_url=mcp_url or _DEFAULT_MCP_URL, source="explicit")
 
     # 2. KAGURA_API_KEY env var (highest auto-resolution priority).
     # Strip-check mirrors the explicit-arg path above: a whitespace-only
     # env var would otherwise send `Authorization: Bearer ` and 401.
     env_key = os.getenv("KAGURA_API_KEY")
-    if env_key and env_key.strip():
+    if _usable_key(env_key):
         return _StaticAuth(
             api_key=env_key,
             mcp_url=mcp_url or os.getenv("KAGURA_MCP_URL") or _DEFAULT_MCP_URL,
@@ -220,7 +241,7 @@ def _resolve_auth(
     # doesn't produce a guaranteed-401 `Authorization: Bearer ` header.
     cfg = config if config is not None else load_config()
     cfg_key = cfg.get("api_key", "")
-    if cfg_key and cfg_key.strip():
+    if _usable_key(cfg_key):
         return _StaticAuth(
             api_key=cfg_key,
             mcp_url=mcp_url or cfg.get("mcp_url") or _DEFAULT_MCP_URL,
