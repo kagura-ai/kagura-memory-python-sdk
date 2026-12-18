@@ -62,7 +62,7 @@ def _patch_common_doctor_surface(monkeypatch, *, resolved, creds_file):
         lambda: {"api_key": "", "mcp_url": resolved.mcp_url},
     )
     monkeypatch.setattr("kagura_memory.doctor.load_credentials_file", lambda path=None: creds_file)
-    monkeypatch.setattr("kagura_memory.doctor._resolve_auth", lambda **_: resolved)
+    monkeypatch.setattr("kagura_memory.doctor._resolve_config_auth", lambda *_, **__: resolved)
     _patch_mcp_entry(monkeypatch, _STDIO_ENTRY)
     monkeypatch.setattr("kagura_memory.doctor._kagura_mcp_on_path", lambda: True)
     monkeypatch.setattr("kagura_memory.doctor.importlib_metadata.version", lambda _: "1.82.6")

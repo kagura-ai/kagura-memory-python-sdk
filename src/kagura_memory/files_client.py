@@ -164,9 +164,12 @@ class FilesClient(KaguraRestClient):
 
         Args:
             api_key: Explicit Kagura API key. Skips the resolution chain.
-            mcp_url: Explicit MCP URL. When omitted, the OAuth profile's
-                stored ``mcp_url`` is used (or
-                ``https://memory.kagura-ai.com/mcp`` as a final default).
+            mcp_url: Explicit MCP URL, used with whichever credential
+                resolves. When omitted, the resolved credential's own URL:
+                ``KAGURA_MCP_URL`` for ``KAGURA_API_KEY``, the profile's
+                stored URL for an OAuth profile, the same file's ``mcp_url``
+                for a ``.kagura.json`` ``api_key``, else
+                ``https://memory.kagura-ai.com/mcp``.
             timeout: API request timeout in seconds.
             upload_timeout: Storage PUT timeout in seconds.
             profile: Named OAuth profile to load (overrides

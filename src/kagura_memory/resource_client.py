@@ -49,7 +49,7 @@ _SETUP_OAUTH_NOT_SUPPORTED_MSG = (
     "set KAGURA_API_KEY (and KAGURA_MCP_URL too if your api_key is "
     "not for the default cloud server — the env branch uses "
     "KAGURA_MCP_URL or the default URL, not the OAuth profile's "
-    "stored mcp_url) and retry, or remove the active OAuth profile "
+    "stored mcp_url or a .kagura.json mcp_url) and retry, or remove the active OAuth profile "
     "(e.g. `kagura auth logout`, or `kagura auth logout --profile <name>` "
     "for named profiles selected via KAGURA_PROFILE) so .kagura.json "
     "is consulted. The CRUD/ingest endpoints continue to work in "

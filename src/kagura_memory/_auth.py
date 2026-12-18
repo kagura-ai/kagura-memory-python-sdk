@@ -14,19 +14,36 @@ Returns one of two result types:
   subclass, injects a fresh access_token per request and coordinates
   refresh via a process-wide :class:`asyncio.Lock`.
 
+Each credential goes only to a URL from its own source, or to an ``mcp_url``
+the caller passed explicitly:
+
+- explicit ``api_key`` → the explicit ``mcp_url``, else the default;
+- ``KAGURA_API_KEY`` → the explicit ``mcp_url``, else ``KAGURA_MCP_URL``,
+  else the default — never a ``.kagura.json`` ``mcp_url``;
+- OAuth profile → the explicit ``mcp_url``, else the profile's stored one —
+  never a ``.kagura.json`` ``mcp_url`` or ``KAGURA_MCP_URL``;
+- ``.kagura.json`` ``api_key`` → that same file's ``mcp_url``, else the default.
+
+A value the CLI read from ``.kagura.json`` is not explicit: CLI code passes a
+loaded config through :func:`_config_credential` / :func:`_resolve_config_auth`
+and never forwards the file's ``mcp_url`` with another credential.
+
 This module imports only from ``auth.credentials``, ``config``, and
-``exceptions`` — never from ``_http``. The reverse direction (``_http``
-importing ``_auth``) must also be avoided so the dependency stays
-one-way.
+``exceptions`` (and the dependency-free ``_display``) — never from
+``_http``. The reverse direction (``_http`` importing ``_auth``) must also
+be avoided so the dependency stays one-way.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
+from ._display import NOT_A_PLAIN_URL, display_name, display_url
 from .auth.credentials import KaguraOAuth, get_shared_state, load_credentials_file
 from .config import load_config
 from .exceptions import KaguraAuthError
@@ -149,6 +166,8 @@ class _OAuthAuth:
     oauth: KaguraOAuth
     mcp_url: str
     workspace_id: str | None
+    # The profile's name in credentials.json, for messages that name it.
+    profile: str | None = None
 
 
 def _usable_key(key: str | None) -> TypeGuard[str]:
@@ -160,16 +179,118 @@ def _usable_key(key: str | None) -> TypeGuard[str]:
     return bool(key and key.strip())
 
 
-def _static_key_outranks_profile(api_key: str | None) -> bool:
-    """True when :func:`_resolve_auth` given ``api_key`` returns a static key
-    before it looks at any OAuth profile.
+def _config_credential(config: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """The ``(api_key, mcp_url)`` pair a loaded config supplies, for commands
+    that rank its ``api_key`` first.
 
-    That is the explicit ``api_key`` or ``KAGURA_API_KEY``. When neither is
-    usable, an OAuth profile (if any) supplies the credential, and its token
-    belongs with the profile's stored ``mcp_url``: a caller holding some
-    other URL must pass ``mcp_url=None`` then, so the two stay paired.
+    A ``.kagura.json`` ``mcp_url`` belongs to that same file's ``api_key``: it
+    is returned only together with a usable key from the same mapping, and
+    ``(None, None)`` otherwise (no key, or a blank one), so a caller that
+    forwards the pair never sends ``KAGURA_API_KEY`` or an OAuth profile's
+    token to the file's URL. With no file, :func:`load_config` fills in
+    ``KAGURA_API_KEY`` with ``KAGURA_MCP_URL`` (or the default), which pair the
+    same way. A ``None`` URL means the default for the returned key.
     """
-    return _usable_key(api_key) or _usable_key(os.getenv("KAGURA_API_KEY"))
+    key = config.get("api_key")
+    if not _usable_key(key):
+        return None, None
+    url = config.get("mcp_url")
+    return key, url if isinstance(url, str) and url.strip() else None
+
+
+def _resolve_config_auth(
+    config: Mapping[str, Any],
+    *,
+    config_key_first: bool = False,
+    profile: str | None = None,
+) -> _StaticAuth | _OAuthAuth:
+    """:func:`_resolve_auth` for a CLI command that has loaded ``config``.
+
+    ``config_key_first`` ranks the config's usable ``api_key`` (with its own
+    ``mcp_url``, see :func:`_config_credential`) above ``KAGURA_API_KEY`` and
+    the OAuth profile, as the MCP commands do; otherwise the usual chain runs.
+    Either way the config's ``mcp_url`` is never passed on as an explicit URL:
+    each credential keeps its own (``KAGURA_API_KEY`` → ``KAGURA_MCP_URL`` or
+    the default, a profile → its stored URL, the config's key → its own file's
+    URL or the default).
+    """
+    api_key, mcp_url = _config_credential(config) if config_key_first else (None, None)
+    return _resolve_auth(api_key=api_key, mcp_url=mcp_url, profile=profile, config=config)
+
+
+def _config_label(path: Path) -> str:
+    """``~/.kagura.json``, ``./.kagura.json`` or the path, for messages."""
+    try:
+        if path == Path.home() / ".kagura.json":
+            return "~/.kagura.json"
+        if path.parent == Path.cwd():
+            return "./.kagura.json"
+    except (OSError, RuntimeError):  # no home, or the working directory is gone
+        pass
+    return str(path)
+
+
+def _unused_config_url_notice(
+    config: Mapping[str, Any],
+    resolved: _StaticAuth | _OAuthAuth,
+    *,
+    config_key_first: bool = False,
+) -> str | None:
+    """One line saying a ``.kagura.json`` ``mcp_url`` was not used, or None.
+
+    ``config`` must be what :func:`load_config` returned (a ``LoadedConfig``
+    whose ``path`` names the file); a plain mapping has no file and yields
+    None. Says nothing when the file has no ``mcp_url`` or it is the URL
+    ``resolved`` uses. Otherwise it names the file, its URL, the credential
+    that did not go there and how to point that credential at that server.
+    Never includes a key. Library code does not call this; the CLI prints it
+    on stderr. ``config_key_first`` (as for :func:`_resolve_config_auth`) adds
+    that an ``api_key`` in the same file would be used with it.
+
+    The file may not be the user's own, so its URL appears once, in the
+    description, rendered with :func:`~kagura_memory._display.display_url`
+    (a value that is not a plain ``http(s)`` URL is named only as
+    :data:`~kagura_memory._display.NOT_A_PLAIN_URL`). The remedy names the
+    flag or variable and says which value goes there, never the file's value
+    itself: a command the user copies holds nothing the file supplied. The
+    comparison with the URL in use reads the raw value.
+    """
+    path = getattr(config, "path", None)
+    file_url = config.get("mcp_url")
+    if not isinstance(path, Path) or not isinstance(file_url, str) or not file_url.strip():
+        return None
+    file_url = file_url.strip()
+    used = resolved.mcp_url
+    if used and file_url.rstrip("/") == used.rstrip("/"):
+        return None
+    if isinstance(resolved, _OAuthAuth):
+        who = "the OAuth profile's token"
+        # The profile name comes from the user's own credentials file; it is
+        # shown after --profile only when it is a plain name.
+        profile = display_name(resolved.profile) if resolved.profile else None
+        login = "run kagura auth login --server with that server's base URL"
+        if profile:
+            login += f" and --profile {profile}"
+        elif resolved.profile:
+            login += ", and --profile naming this profile"
+        fix = f"log the profile in there ({login})"
+    elif resolved.source == "env":
+        who = "KAGURA_API_KEY"
+        fix = "set KAGURA_MCP_URL to that server's URL"
+    elif resolved.source == "explicit" and not config_key_first:
+        who = "the api_key given here"
+        fix = "pass --mcp-url with that server's URL"
+    else:
+        # The file's own api_key goes with its own mcp_url.
+        return None
+    if config_key_first:
+        fix += ", or put the api_key in that file"
+    sent = f" (sent to {display_url(used) or NOT_A_PLAIN_URL})" if used else ""
+    shown = display_url(file_url) or NOT_A_PLAIN_URL
+    return (
+        f"kagura: the mcp_url in {_config_label(path)} ({shown}) is not used for "
+        f"{who}{sent}; to use that server, {fix}."
+    )
 
 
 def _resolve_auth(
@@ -177,12 +298,17 @@ def _resolve_auth(
     api_key: str | None,
     mcp_url: str | None,
     profile: str | None,
-    config: dict[str, Any] | None = None,
+    config: Mapping[str, Any] | None = None,
 ) -> _StaticAuth | _OAuthAuth:
     """Pick a credential source per the documented precedence chain.
 
     See :meth:`KaguraClient.__init__` for the full order. Raises
     :class:`KaguraAuthError` when no source produces credentials.
+
+    ``mcp_url`` is the caller's explicit URL and goes with whichever
+    credential resolves. Without it each credential keeps its own URL (see
+    the module docstring): pass a ``.kagura.json`` ``mcp_url`` here only
+    together with that file's ``api_key`` (:func:`_config_credential`).
 
     ``config`` is an optional pre-loaded ``.kagura.json`` dict. When
     provided, the priority-4 fallback uses it directly instead of
@@ -222,6 +348,7 @@ def _resolve_auth(
             oauth=KaguraOAuth(state),
             mcp_url=mcp_url or state.credentials.mcp_url,
             workspace_id=state.credentials.workspace_id,
+            profile=state.profile_name,
         )
     if target_profile:
         # An explicit profile name (via arg or KAGURA_PROFILE env) was
@@ -239,6 +366,8 @@ def _resolve_auth(
     # Apply the same whitespace-only strip check used for the explicit
     # arg and KAGURA_API_KEY env paths so a stray-whitespace config file
     # doesn't produce a guaranteed-401 `Authorization: Bearer ` header.
+    # The file's api_key goes with the same file's mcp_url, else the default
+    # (not KAGURA_MCP_URL, which belongs to KAGURA_API_KEY).
     cfg = config if config is not None else load_config()
     cfg_key = cfg.get("api_key", "")
     if _usable_key(cfg_key):
@@ -276,4 +405,5 @@ def _resolve_profile_auth(profile: str) -> _OAuthAuth:
         oauth=KaguraOAuth(state),
         mcp_url=state.credentials.mcp_url,
         workspace_id=state.credentials.workspace_id,
+        profile=state.profile_name,
     )

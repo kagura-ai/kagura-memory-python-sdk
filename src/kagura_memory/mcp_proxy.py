@@ -22,9 +22,10 @@ Design (see issue #101, gate1 review):
   out-of-band, outside the skew window) we force one refresh + retry; if the
   refresh itself fails we return an actionable MCP error pointing at
   ``kagura auth login``.
-- **mcp_url comes from the profile** (or ``--server``) explicitly — never via
-  ``KaguraClient`` env resolution, which ignores ``KAGURA_MCP_URL`` and would
-  silently fall back to the hardcoded cloud URL. ``--guardrails``,
+- **mcp_url comes from the profile** (or ``--server``) explicitly — never from
+  ``KAGURA_MCP_URL`` or a ``.kagura.json`` ``mcp_url``: the profile's token
+  goes only to the URL it was logged in against or the one passed on the
+  command line. ``--guardrails``,
   ``--tool-profile``, ``--add-tools``, ``--context`` and ``--notices`` set
   memory-cloud's ``?guardrails=`` / ``?profile=`` / ``?add_tools=`` /
   ``?context=`` / ``?notices=`` on it at run time (issues #258, #300, #342),
