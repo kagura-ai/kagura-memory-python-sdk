@@ -17,7 +17,9 @@ from ._auth import (
     _SOURCE_LABEL,
     _OAuthAuth,
     _resolve_auth,
+    _static_key_outranks_profile,
     _StaticAuth,
+    _usable_key,
 )
 from ._guardrail_export import write_guardrail_block
 from ._http import (
@@ -367,6 +369,24 @@ def _notices_option(ctx: click.Context, param: click.Parameter, value: str | Non
         raise click.BadParameter(str(e)) from None
 
 
+def _client_mcp_url(config: dict[str, Any]) -> str | None:
+    """The ``mcp_url`` to pass to ``KaguraClient`` along with ``config``'s ``api_key``.
+
+    A credential is only sent to the URL that belongs with it. ``config``'s
+    ``mcp_url`` (``.kagura.json``'s when that file exists, possibly unset;
+    without the file, ``KAGURA_MCP_URL`` or the default :func:`load_config`
+    fills in) goes with a static key: the
+    ``api_key`` passed alongside it or ``KAGURA_API_KEY``. Without one, the
+    credential is the OAuth profile's token, which belongs with the profile's
+    stored ``mcp_url``; ``None`` lets :func:`_resolve_auth` pair them, as it
+    does for :func:`_resolve_cli_auth` and a bare ``KaguraClient()``. A
+    defaulted URL would otherwise send the token to the default host.
+    """
+    if _static_key_outranks_profile(config.get("api_key") or None):
+        return config.get("mcp_url") or None
+    return None
+
+
 def _run_client_command(
     operation: Callable[[KaguraClient, str], Awaitable[dict[str, Any]]],
     context_id: str | None,
@@ -380,10 +400,11 @@ def _run_client_command(
     Execute a client operation with standard boilerplate.
 
     Handles: config loading, context resolution, client lifecycle,
-    async execution, JSON output, and error handling. ``KaguraClient``
-    itself runs the full credential resolution chain (env → OAuth
-    profile → .kagura.json), so commands work seamlessly after a
-    ``kagura auth login`` even if .kagura.json is absent.
+    async execution, JSON output, and error handling. A ``.kagura.json``
+    api_key is passed explicitly and so outranks everything else; without
+    one, ``KaguraClient`` runs the credential resolution chain (env → OAuth
+    profile), so commands work seamlessly after a ``kagura auth login``
+    even if .kagura.json is absent.
 
     ``footer`` builds an optional line from the result, printed on stderr
     after the JSON so stdout stays parseable. ``render`` replaces the JSON
@@ -398,7 +419,7 @@ def _run_client_command(
 
         client = KaguraClient(
             api_key=config.get("api_key") or None,
-            mcp_url=config.get("mcp_url") or None,
+            mcp_url=_client_mcp_url(config),
         )
         if notices is not None:
             client.mcp_url = mcp_url_with_query(client.mcp_url, notices=notices)
@@ -1138,7 +1159,11 @@ def ingest_file(
         # api_key is only required when we're going to write memories or hit
         # the object store. --dry-run is purely local (fetch + extract +
         # token counter) and must work without authentication.
-        if not dry_run and not config.get("api_key"):
+        # A blank key would be skipped by _resolve_auth, which would then pair
+        # an OAuth profile's token with the mcp_url below: only a usable
+        # static key counts, so ingest never sends a profile's token.
+        cfg_key = config.get("api_key")
+        if not dry_run and not _usable_key(cfg_key):
             raise click.ClickException(
                 "No API key found. Set KAGURA_API_KEY or create .kagura.json"
             )
@@ -1151,7 +1176,7 @@ def ingest_file(
         # local token counters; allow context_id to be empty in that case.
         ctx_id = ctx_id or "00000000-0000-0000-0000-000000000000"
 
-        api_key = config.get("api_key", "") or "kagura_dry-run-no-auth"
+        api_key = cfg_key if _usable_key(cfg_key) else "kagura_dry-run-no-auth"
         mcp_url = config.get("mcp_url", "https://memory.kagura-ai.com/mcp")
         # KaguraClient validates the URL is HTTPS (or localhost) — the
         # placeholder api_key above lets it construct cleanly when --dry-run
@@ -3459,7 +3484,7 @@ def _get_kagura_client() -> KaguraClient:
     try:
         return KaguraClient(
             api_key=config.get("api_key") or None,
-            mcp_url=config.get("mcp_url") or None,
+            mcp_url=_client_mcp_url(config),
         )
     except KaguraAuthError as e:
         raise click.ClickException(_exc_message(e)) from e
