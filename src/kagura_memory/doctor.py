@@ -21,6 +21,7 @@ from ._auth import (
     _StaticAuth,
     _unused_config_url_notice,
 )
+from ._display import NOT_A_PLAIN_URL, display_url
 from ._http import mcp_url_tool_view, validate_https_url
 from ._version import meets_minimum, parse_version
 from .auth.cli import _redact_token
@@ -313,13 +314,22 @@ def _check_auth(
 
     # A .kagura.json mcp_url goes only with that file's api_key; say so when
     # the effective credential goes elsewhere (the CLI says it on stderr).
+    # The file's URL is rendered as in the message: a value that is not a
+    # plain http(s) URL is null in the details, so --json carries nothing
+    # that could rewrite a terminal or a log either.
     if notice := _unused_config_url_notice(config, resolved):
+        file_url = config.get("mcp_url")
         checks.append(
             DoctorCheck(
                 section="auth",
                 status="warn",
                 message=notice.removeprefix("kagura: "),
-                details={"config_mcp_url": config.get("mcp_url"), "mcp_url": resolved.mcp_url},
+                details={
+                    "config_mcp_url": display_url(
+                        file_url.strip() if isinstance(file_url, str) else file_url
+                    ),
+                    "mcp_url": resolved.mcp_url,
+                },
             )
         )
 
@@ -480,6 +490,9 @@ def _check_oauth_profile(creds_file, env_profile: str | None) -> list[DoctorChec
 
 
 def _check_https(mcp_url: str) -> DoctorCheck:
+    # The URL may be a .kagura.json mcp_url (with that file's api_key): the
+    # messages show it only as display_url renders it (validate_https_url's
+    # too).
     try:
         validate_https_url(mcp_url, label="MCP URL")
     except ValueError as exc:
@@ -492,7 +505,7 @@ def _check_https(mcp_url: str) -> DoctorCheck:
     return DoctorCheck(
         section="mcp",
         status="pass",
-        message=f"MCP URL is secure: {mcp_url}",
+        message=f"MCP URL is secure: {display_url(mcp_url) or NOT_A_PLAIN_URL}",
         details={"mcp_url": mcp_url},
     )
 

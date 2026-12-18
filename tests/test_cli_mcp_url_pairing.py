@@ -781,3 +781,236 @@ def test_setup_profile_does_not_pair_the_file_key_with_the_profile_url(
     for url, authorization in recorded_requests:
         assert url.startswith(kagura_json.get("mcp_url", DEFAULT_URL)), url
         assert authorization == f"Bearer {FILE_KEY}"
+
+
+# ---------------------------------------------------------------------------
+# A .kagura.json value is rendered safely wherever a message shows it
+# ---------------------------------------------------------------------------
+
+_LONG_HOST_URL = "https://" + "a" * 300 + ".example.test/mcp"
+# (id, the file's mcp_url, what a message shows for it: None = the placeholder)
+_FILE_VALUES = [
+    pytest.param("https://file.example.test/mcp\x1b[2J\x1b[31mok", None, id="esc"),
+    pytest.param("https://file.example.test/mcp\r\nkagura: all set", None, id="crlf"),
+    pytest.param("https://file.example.test/‮mcp", None, id="bidi"),
+    pytest.param("https://file.example.test/mcp⁦x⁩", None, id="bidi-isolate"),
+    pytest.param("https://file.example.test/mcp\x7f\x9b", None, id="del-c1"),
+    pytest.param("plain-host.invalid/mcp", None, id="not-a-url"),
+    pytest.param("javascript:alert(1)", None, id="other-scheme"),
+    pytest.param(_LONG_HOST_URL, _LONG_HOST_URL[:197] + "...", id="over-long"),
+    pytest.param(FILE_URL, FILE_URL, id="plain"),
+]
+_RAW_MARKERS = ("\x1b", "\r", "\x7f", "\x9b", "‮", "⁦", "⁩")
+
+
+def _assert_rendered(text: str, raw: str, shown: str | None) -> None:
+    """``text`` names ``raw`` only as ``shown`` (or the placeholder), and holds
+    no control or bidirectional character."""
+    from kagura_memory._display import NOT_A_PLAIN_URL
+
+    for marker in _RAW_MARKERS:
+        assert marker not in text
+    if shown is None:
+        assert NOT_A_PLAIN_URL in text
+        assert raw not in text
+    else:
+        assert shown in text
+        if shown != raw:
+            assert raw not in text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://a.example/mcp\x1b]8;;x\x07",
+        "https://a.example/mcp\n",
+        "https://a.example/‏mcp",
+        "https://a.example/؜mcp",
+        "https://a.example/‪mcp",
+        "https://a.example/ mcp",
+        "https://a.example/　mcp",
+        "https://a.example/\x00",
+        "https://a.example/\x85",
+        "https:///mcp",
+        "http://[::1",
+        "mailto:x@example.test",
+        "",
+        None,
+        42,
+    ],
+)
+def test_display_url_refuses_what_is_not_a_plain_url(value):
+    from kagura_memory._display import display_url
+
+    assert display_url(value) is None
+    assert display_url(value, whole=True) is None
+
+
+def test_display_url_shows_a_plain_url_whole_and_cuts_a_long_one():
+    from kagura_memory._display import DISPLAY_URL_MAX, display_url
+
+    assert display_url(FILE_URL) == FILE_URL
+    assert display_url("HTTP://Localhost:8080/mcp?x=1") == "HTTP://Localhost:8080/mcp?x=1"
+    exact = "https://e.example/" + "p" * (DISPLAY_URL_MAX - len("https://e.example/"))
+    assert display_url(exact) == exact
+    cut = display_url(exact + "q")
+    assert cut is not None and len(cut) == DISPLAY_URL_MAX and cut.endswith("...")
+    assert display_url(exact + "q", whole=True) is None
+
+
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+def test_mcp_command_notice_renders_the_file_url(world, monkeypatch, capsys, raw, shown):
+    """KAGURA_API_KEY with a .kagura.json mcp_url: the notice names the file's
+    value only as rendered; the key still goes to the default URL."""
+    monkeypatch.setenv("KAGURA_API_KEY", ENV_KEY)
+    _write_kagura_json(world.cwd, {"mcp_url": raw})
+    capsys.readouterr()
+
+    assert _via_run_client_command() == (DEFAULT_URL, ENV_KEY)
+
+    err = capsys.readouterr().err
+    lines = [line for line in err.splitlines() if "./.kagura.json" in line]
+    assert len(lines) == 1, err
+    _assert_rendered(err, raw, shown)
+    assert "KAGURA_MCP_URL" in lines[0]
+
+
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+def test_oauth_notice_login_command_uses_only_a_plain_url(world, capsys, raw, shown):
+    """The profile's token keeps the profile's URL; the suggested
+    ``kagura auth login --server`` carries the file's server only when it is a
+    plain URL shown whole."""
+    _save_profile(world)
+    _write_kagura_json(world.cwd, {"mcp_url": raw})
+    capsys.readouterr()
+
+    assert _via_resolve_cli_auth() == (PROFILE_URL, "oauth")
+
+    err = capsys.readouterr().err
+    _assert_rendered(err, raw, shown)
+    if shown == raw:
+        assert f"kagura auth login --server {base_url_from_mcp(raw)} --profile default" in err
+    else:
+        assert "kagura auth login --server https" not in err
+        assert "kagura auth login --profile default, with --server set to" in err
+
+
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+def test_setup_notice_renders_the_file_url(world, recorded_requests, raw, shown):
+    """``setup claude --api-key`` without --mcp-url: the notice that the
+    file's mcp_url is not used names it only as rendered; nothing is sent."""
+    _write_kagura_json(world.cwd, {"mcp_url": raw})
+
+    result = _setup("--api-key", EXPLICIT_KEY)
+
+    assert result.exit_code != 0
+    assert recorded_requests == []
+    _assert_rendered(result.output, raw, shown)
+    assert "pass --mcp-url" in result.stderr
+
+
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+def test_setup_url_prompt_default_is_rendered(world, monkeypatch, raw, shown):
+    """The file's own key and URL: the URL prompt shows the file's URL as a
+    default only when it is shown whole, else on a line of its own as
+    rendered. Enter still keeps the file's value."""
+    from kagura_memory import setup_claude
+
+    kept: list[str] = []
+
+    def stop(url: str, *_a: Any, **_k: Any) -> None:
+        kept.append(url)
+        raise SystemExit(3)
+
+    monkeypatch.setattr(setup_claude, "_warn_tools_allowlist", stop)
+    _write_kagura_json(world.cwd, {"api_key": FILE_KEY, "mcp_url": raw})
+
+    result = _setup_interactive("")
+
+    assert kept == [raw.strip()]
+    _assert_rendered(result.output, raw, shown)
+    if shown == raw:
+        assert f"[{raw}]" in result.output
+    else:
+        assert "Existing MCP URL:" in result.output
+
+
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+def test_harness_export_refusal_renders_the_file_server(world, raw, shown):
+    """The AGENTS.md export refuses a credential for another server; the
+    refusal names the file key's server only as rendered."""
+    import click
+
+    from kagura_memory.setup_harness import _export_auth
+
+    _write_kagura_json(world.cwd, {"api_key": FILE_KEY, "mcp_url": raw})
+
+    with pytest.raises(click.ClickException) as info:
+        _export_auth(None, EXPLICIT_URL)
+
+    message = info.value.message
+    base = base_url_from_mcp(raw)
+    if shown is None:
+        shown_base = None
+    elif shown == raw:
+        shown_base = base
+    else:
+        shown_base = base[:197] + "..."
+    _assert_rendered(message, base, shown_base)
+    assert "explicit.example.test" in message
+
+
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+def test_doctor_check_renders_the_file_url(world, monkeypatch, recorded_requests, raw, shown):
+    """The doctor warn check, in its message, its details and ``doctor --json``."""
+    monkeypatch.setenv("KAGURA_API_KEY", ENV_KEY)
+    _write_kagura_json(world.cwd, {"mcp_url": raw})
+
+    checks, auth = _check_auth(load_config())
+
+    assert auth is not None and auth.mcp_url == DEFAULT_URL
+    warned = [c for c in checks if c.status == "warn" and "config_mcp_url" in c.details]
+    assert len(warned) == 1
+    _assert_rendered(warned[0].message, raw, shown)
+    assert warned[0].details["config_mcp_url"] == shown
+
+    result = CliRunner().invoke(cli.main, ["doctor", "--json"])
+    report = json.loads(result.stdout)
+    _assert_rendered(result.stdout, raw, shown)
+    [check] = [c for c in report["checks"] if "config_mcp_url" in c["details"]]
+    assert check["details"]["config_mcp_url"] == shown
+
+    text = CliRunner().invoke(cli.main, ["doctor"]).output
+    _assert_rendered(text, raw, shown)
+
+
+@pytest.mark.parametrize("scheme", ["https", "http"])
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+def test_doctor_https_check_renders_the_url(raw, shown, scheme):
+    """The URL doctor's HTTPS check names may be the file key's own mcp_url:
+    both its pass and its warn message show it only as rendered."""
+    from kagura_memory.doctor import _check_https
+
+    if scheme == "http":
+        kept_whole = shown == raw
+        raw = raw.replace("https://", "http://", 1)
+        if shown is not None:
+            shown = raw if kept_whole else raw[:197] + "..."
+
+    check = _check_https(raw)
+
+    _assert_rendered(check.message, raw.strip(), shown)
+
+
+def test_oauth_notice_names_a_profile_only_when_it_is_plain(world, capsys):
+    """The profile name goes into the pasted command only when it is plain."""
+    from kagura_memory._auth import _unused_config_url_notice
+    from kagura_memory.config import LoadedConfig
+
+    config = LoadedConfig({"mcp_url": FILE_URL}, path=world.cwd / ".kagura.json")
+    auth = _OAuthAuth(oauth=None, mcp_url=PROFILE_URL, workspace_id=None, profile="x\x1b[2Jy")  # type: ignore[arg-type]
+
+    notice = _unused_config_url_notice(config, auth)
+
+    assert notice is not None and "\x1b" not in notice
+    assert f"kagura auth login --server {base_url_from_mcp(FILE_URL)}, with --profile" in notice

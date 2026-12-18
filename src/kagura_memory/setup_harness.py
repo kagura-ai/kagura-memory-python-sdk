@@ -87,6 +87,7 @@ from ._auth import (
     _StaticAuth,
     _unused_config_url_notice,
 )
+from ._display import NOT_A_PLAIN_URL, display_url
 from ._guardrail_export import has_guardrail_block, write_guardrail_block
 from ._http import (
     base_url_from_mcp,
@@ -1224,6 +1225,18 @@ def _deployment(mcp_url: str) -> str:
     return urlunsplit(parts._replace(scheme=parts.scheme.lower(), netloc=parts.netloc.lower()))
 
 
+def _shown_deployment(mcp_url: str) -> str:
+    """:func:`_deployment` for a message, rendered by
+    :func:`~kagura_memory._display.display_url`: the credential's URL may be a
+    ``.kagura.json`` ``mcp_url``. Comparisons use :func:`_deployment` itself.
+    """
+    try:
+        server = _deployment(mcp_url)
+    except ValueError:  # urlsplit refuses e.g. an unbalanced IPv6 bracket
+        return NOT_A_PLAIN_URL
+    return display_url(server) or NOT_A_PLAIN_URL
+
+
 def _export_auth(profile: str | None, entry_url: str | None) -> _StaticAuth | _OAuthAuth:
     """The credential the AGENTS.md export fetches with; reads the credentials only.
 
@@ -1252,8 +1265,8 @@ def _export_auth(profile: str | None, entry_url: str | None) -> _StaticAuth | _O
         source = _SOURCE_LABEL["oauth" if isinstance(auth, _OAuthAuth) else auth.source]
         raise click.ClickException(
             f"Nothing was written: the AGENTS.md export would use the {source} credential,\n"
-            f"  which is for {_deployment(auth.mcp_url)}, but --mcp-url is on "
-            f"{_deployment(entry_url)}.\n"
+            f"  which is for {_shown_deployment(auth.mcp_url)}, but --mcp-url is on "
+            f"{_shown_deployment(entry_url)}.\n"
             "  Pass --profile with a login on that server, or set KAGURA_MCP_URL to it for\n"
             "  KAGURA_API_KEY."
         )
@@ -1372,7 +1385,7 @@ def _write_export(
     except KaguraNotFoundError as e:
         raise click.ClickException(
             f"{failed}: context {context_id} is not visible to this credential on\n"
-            f"  {_deployment(auth.mcp_url)} (404), or the server is older than v0.74.0.\n"
+            f"  {_shown_deployment(auth.mcp_url)} (404), or the server is older than v0.74.0.\n"
             f"  Nothing was written to {label}."
         ) from e
     except Exception as e:

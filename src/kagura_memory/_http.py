@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, quote, unquote_plus, urlencode, urlsplit, ur
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from ._display import NOT_A_PLAIN_URL, display_url
 from .exceptions import (
     KaguraAuthError,
     KaguraCapacityLockedError,
@@ -1127,8 +1128,11 @@ def validate_https_url(url: str, *, label: str = "URL") -> None:
     """
     candidate = normalize_url(url)
     if _PLAIN_HTTP_RE.match(candidate) and not _LOCALHOST_HTTP_RE.match(candidate):
+        # The URL may be read from a .kagura.json: the message shows it only
+        # as display_url renders it.
+        shown = display_url(candidate) or NOT_A_PLAIN_URL
         raise ValueError(
-            f"{label} must use HTTPS for security (got: {candidate}). "
+            f"{label} must use HTTPS for security (got: {shown}). "
             "HTTP is only allowed for localhost development."
         )
 

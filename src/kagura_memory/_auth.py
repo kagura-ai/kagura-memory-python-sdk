@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
+from ._display import NOT_A_PLAIN_URL, display_name, display_url
 from .auth.credentials import KaguraOAuth, get_shared_state, load_credentials_file
 from .config import load_config
 from .exceptions import KaguraAuthError
@@ -246,6 +247,12 @@ def _unused_config_url_notice(
     Never includes a key. Library code does not call this; the CLI prints it
     on stderr. ``config_key_first`` (as for :func:`_resolve_config_auth`) adds
     that an ``api_key`` in the same file would be used with it.
+
+    The file may not be the user's own, so its URL is rendered with
+    :func:`~kagura_memory._display.display_url`: a value that is not a plain
+    ``http(s)`` URL is named only as :data:`~kagura_memory._display.NOT_A_PLAIN_URL`
+    and left out of the ``kagura auth login`` command. The comparison with the
+    URL in use reads the raw value.
     """
     path = getattr(config, "path", None)
     file_url = config.get("mcp_url")
@@ -259,9 +266,21 @@ def _unused_config_url_notice(
         from ._http import base_url_from_mcp  # local: _http must not import _auth either
 
         who = "the OAuth profile's token"
-        login = f"kagura auth login --server {base_url_from_mcp(file_url)}"
-        if resolved.profile:
-            login += f" --profile {resolved.profile}"
+        # Shown as a command to paste only with a server shown whole and a
+        # plain profile name.
+        server = display_url(base_url_from_mcp(file_url), whole=True)
+        profile = display_name(resolved.profile) if resolved.profile else None
+        login = "kagura auth login"
+        if server:
+            login += f" --server {server}"
+        if profile:
+            login += f" --profile {profile}"
+        elif resolved.profile:
+            login += ", with --profile naming this profile"
+        if not server:
+            login += (
+                f"{',' if resolved.profile else ''} with --server set to that server's base URL"
+            )
         fix = f"log the profile in there ({login})"
     elif resolved.source == "env":
         who = "KAGURA_API_KEY"
@@ -274,9 +293,10 @@ def _unused_config_url_notice(
         return None
     if config_key_first:
         fix += ", or put the api_key in that file"
-    sent = f" (sent to {used})" if used else ""
+    sent = f" (sent to {display_url(used) or NOT_A_PLAIN_URL})" if used else ""
+    shown = display_url(file_url) or NOT_A_PLAIN_URL
     return (
-        f"kagura: the mcp_url in {_config_label(path)} ({file_url}) is not used for "
+        f"kagura: the mcp_url in {_config_label(path)} ({shown}) is not used for "
         f"{who}{sent}; to use that server, {fix}."
     )
 

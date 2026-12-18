@@ -22,6 +22,7 @@ from ._auth import (
     _StaticAuth,
     _unused_config_url_notice,
 )
+from ._display import NOT_A_PLAIN_URL, display_url
 from ._http import (
     is_canonical_uuid,
     mcp_query_tool_view,
@@ -181,7 +182,13 @@ def _prompt_mcp_url(existing: str | None, non_interactive: bool) -> str:
                 "mcp_url is used only with that file's api_key)"
             )
         return existing
-    value = click.prompt("MCP URL", default=existing or "")
+    # The default may be the project .kagura.json's mcp_url: it is shown in
+    # the prompt only when display_url shows it whole, else on its own line
+    # as display_url renders it.
+    show_default = not existing or display_url(existing) == existing
+    if not show_default:
+        click.echo(f"  Existing MCP URL: {display_url(existing) or NOT_A_PLAIN_URL}")
+    value = click.prompt("MCP URL", default=existing or "", show_default=show_default)
     return _validate_not_empty(value, "MCP URL")
 
 
