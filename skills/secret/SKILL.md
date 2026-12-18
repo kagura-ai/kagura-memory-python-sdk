@@ -47,6 +47,12 @@ kagura secret audit-verify                   # verify the tamper-evident audit c
   would come from a `.kagura.json` in the current directory. Relay the message;
   re-run with `--mcp-url` only with a server URL the user gives you, not the
   one the file names.
+- **`put`, `rotate` and `grant` say which account they run under** when it is
+  the `api_key` of a `.kagura.json` in the current directory ("Note: this
+  command runs under the api_key in ./.kagura.json ..." on stderr, before the
+  value is read). Tell the user; if they meant another account, run from a
+  directory without that file, or with `KAGURA_API_KEY` set or a
+  `kagura auth login` profile, which rank first.
 - **Private keys never leave the keychain.** `keygen` prints only the public key +
   fingerprint — relay those, never any `AGE-SECRET-KEY...` material.
 - **revoke ≠ cryptographic invalidation.** A revoked recipient may still hold a

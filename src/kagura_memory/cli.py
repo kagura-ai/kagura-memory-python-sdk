@@ -23,6 +23,7 @@ from ._auth import (
     _resolve_config_auth,
     _resolve_typed_secret_auth,
     _StaticAuth,
+    _typed_value_account_note,
     _unused_config_url_notice,
 )
 from ._guardrail_export import write_guardrail_block
@@ -3584,7 +3585,9 @@ def _resolve_typed_secret_cli_auth(
     it each credential keeps its own URL, and the command stops before
     sending anything when the server would come from a ``.kagura.json`` in
     the current directory (see
-    :func:`~kagura_memory._auth._typed_secret_refusal`).
+    :func:`~kagura_memory._auth._typed_secret_refusal`). When it is not
+    stopped and the account is that file's api_key, one line on stderr says so
+    (:func:`~kagura_memory._auth._typed_value_account_note`).
     """
     from .exceptions import KaguraAuthError
 
@@ -3594,6 +3597,8 @@ def _resolve_typed_secret_cli_auth(
         raise click.ClickException(_exc_message(e)) from e
     if refusal is not None:
         raise click.ClickException(refusal)
+    if note := _typed_value_account_note(config, auth):
+        click.echo(note, err=True)
     if mcp_url is None or not mcp_url.strip():
         _echo_unused_config_url(config, auth)
     return auth

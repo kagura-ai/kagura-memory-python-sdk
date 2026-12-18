@@ -1088,6 +1088,24 @@ before reading the value), name the file and its URL, and say to pass
 `--mcp-url` with that server's URL. A home-directory file, `KAGURA_API_KEY`, an
 OAuth profile and the default URL are unchanged.
 
+A project folder whose own `.kagura.json` holds the account's `api_key` (with no
+`mcp_url`, the default one, or with `--mcp-url` naming the server) is a normal
+setup and is not refused. When one of these commands runs under such a key, it
+prints one line on stderr before sending anything (`put` and `rotate` before
+reading the value); stdout is unchanged:
+
+```text
+Note: this command runs under the api_key in ./.kagura.json (current directory); the value you give goes to that account. To use another account, run it from a directory without a .kagura.json api_key.
+```
+
+These commands rank the file's key below `KAGURA_API_KEY` and an OAuth profile,
+so the line appears only when neither is set; setting `KAGURA_API_KEY` or
+logging in (`kagura auth login`) also switches the account. The line names the
+file only, never the key. It is not printed for `~/.kagura.json`,
+`KAGURA_API_KEY`, an OAuth profile, other commands, or a command that is
+refused (the refusal names the file already), and there is no flag or variable
+to turn it off.
+
 ### Diagnostics (`kagura doctor`)
 
 Run `kagura doctor` when a local setup is not behaving as expected:
