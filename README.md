@@ -514,6 +514,18 @@ each plan cap at 80 % or more of its limit on `bootstrap` and `remember_batch` (
 `PlanHeadroomNotice`) and on the `remember` / `update_memory` dicts; below 80 % it is absent, and
 a write shows it at most hourly.
 
+From server v0.211.0, a write by memory id names the memory's own context. A by-id `forget`
+deletes the memory wherever it is (the call's `context_id` does not filter it); when that is not
+the call's context, the single-form dict carries `context_mismatch` (`call_context_id`,
+`call_context_name`) next to `context_name`, and with `memory_ids` each such `deleted` row does
+(`ForgetIdResult.context_mismatch`, read fail-open; never on `skipped` / `error` rows), and
+`kagura forget` prints a note on stderr. `update_memory(memory_id=...)` returns `context_id`,
+`context_name`, `context_display_name`, `context_is_private` and `context_is_locked` for the
+edited memory's own context, which can differ from the `context_id` you passed; when its name
+cannot be read after the commit, `context_id` stays and the name and flags are `None`. The
+`external_id` (upsert) form keeps the call's context. The `recall` guide (v0.211.0) also explains
+`also_current` omissions, retiring a folded version, equal scores and `target_superseded_by`.
+
 From server v0.156.0 a `remember_batch` item may repeat `dedupe` / `tags_normalize` / `verbose`
 with the batch's value; when the batch leaves one unset and the items carrying it agree, the
 server applies it to the whole batch and says so in `RememberBatchResult.lint`

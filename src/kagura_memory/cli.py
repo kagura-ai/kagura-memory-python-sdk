@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import unicodedata
+import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from pathlib import Path
@@ -1874,7 +1875,7 @@ def forget(context_id, memory_id, query, k, memory_ids):
                 raise
             return result.model_dump(mode="json")
 
-        _run_client_command(forget_ids, context_id)
+        _run_client_command(forget_ids, context_id, footer=_forget_mismatch_note)
         return
     if not memory_id and not query:
         raise click.ClickException("Either --memory-id or --query is required (or --ids)")
@@ -1884,6 +1885,58 @@ def forget(context_id, memory_id, query, k, memory_ids):
             context_id=ctx, memory_id=memory_id, query=query, k=10 if k is None else k
         ),
         context_id,
+        footer=_forget_mismatch_note,
+    )
+
+
+def _shown_context(value: Any) -> str | None:
+    """A context id for a note on stderr: only one that reads as a UUID."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        return None
+
+
+def _forget_mismatch_note(result: dict[str, Any]) -> str | None:
+    """The stderr line for a by-id ``forget`` that deleted a memory from
+    another context than the call's (server v0.211.0+, ``context_mismatch``),
+    or None. The TypeScript CLI prints the same line. A by-id forget is not
+    limited to the call's context, which --context-id or .kagura.json filled
+    in; the JSON on stdout carries the details.
+    """
+    limit = "a forget by id is not limited to that context"
+    rows = result.get("results")
+    if not isinstance(rows, list):
+        mismatch = result.get("context_mismatch")
+        if not isinstance(mismatch, dict):
+            return None
+        source = _shown_context(result.get("context_id"))
+        call = _shown_context(mismatch.get("call_context_id"))
+        where = "another context" if source is None else f"context {source}"
+        named = "" if call is None else f" ({call})"
+        return (
+            f"Note: the memory was deleted from {where}, "
+            f"not from the context this call named{named}: {limit}."
+        )
+    mismatched = [
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and row.get("status") == "deleted"
+        and isinstance(row.get("context_mismatch"), dict)
+    ]
+    if not mismatched:
+        return None
+    call = _shown_context(mismatched[0]["context_mismatch"].get("call_context_id"))
+    named = "" if call is None else f" ({call})"
+    one = len(mismatched) == 1
+    count = "1 deleted memory was" if one else f"{len(mismatched)} deleted memories were"
+    rows_word = "its row" if one else "their rows"
+    return (
+        f"Note: {count} in another context than the one this call named{named}: "
+        f"{limit}; context_mismatch is on {rows_word}."
     )
 
 

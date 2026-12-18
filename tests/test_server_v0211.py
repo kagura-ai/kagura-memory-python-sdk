@@ -43,7 +43,6 @@ from kagura_memory import (
     models,
 )
 from kagura_memory.cli import main
-from kagura_memory.exceptions import KaguraResponseError
 
 CTX = "11111111-2222-3333-4444-555555555555"
 OTHER_CTX = "11111111-2222-3333-4444-666666666666"
@@ -186,21 +185,49 @@ def test_forget_row_from_an_older_server_reads_no_mismatch():
     assert row.context_mismatch is None
 
 
-@pytest.mark.parametrize("bad", [{"call_context_name": "dev"}, "not-an-object"])
-def test_forget_context_mismatch_without_its_id_is_unreadable(bad):
+def test_forget_context_mismatch_model_needs_its_id():
     with pytest.raises(ValidationError):
-        ForgetIdResult.model_validate(
-            {"memory_id": MEM_A, "status": "deleted", "context_mismatch": bad}
-        )
+        ForgetContextMismatch.model_validate({"call_context_name": "dev"})
+
+
+_BAD_MISMATCHES = [
+    {"call_context_name": "dev"},
+    {"call_context_id": None, "call_context_name": "dev"},
+    {},
+    "not-an-object",
+    ["a", "list"],
+    42,
+]
+
+
+@pytest.mark.parametrize("bad", _BAD_MISMATCHES)
+def test_forget_row_reads_an_unreadable_mismatch_as_none(bad):
+    """Fail-open: the memory is already deleted when the row arrives."""
+    row = ForgetIdResult.model_validate(
+        {"memory_id": MEM_A, "status": "deleted", "context_id": OTHER_CTX, "context_mismatch": bad}
+    )
+    assert row.context_mismatch is None
+    assert row.status == "deleted" and row.context_id == OTHER_CTX
 
 
 @pytest.mark.asyncio
-async def test_forget_ids_reply_with_an_unreadable_mismatch_is_a_response_error():
+@pytest.mark.parametrize("bad", _BAD_MISMATCHES)
+async def test_forget_ids_reply_with_an_unreadable_mismatch_still_reads(bad):
     reply = _batch_reply(
-        [{"memory_id": MEM_A, "status": "deleted", "context_mismatch": {"call_context_name": "x"}}]
+        [
+            {"memory_id": MEM_A, "status": "deleted", "context_mismatch": bad},
+            {
+                "memory_id": MEM_B,
+                "status": "deleted",
+                "context_id": OTHER_CTX,
+                "context_mismatch": MISMATCH,
+            },
+        ]
     )
-    with pytest.raises(KaguraResponseError):
-        await _call(reply, "forget", CTX, memory_ids=[MEM_A])
+    result, _ = await _call(reply, "forget", CTX, memory_ids=[MEM_A, MEM_B])
+    assert result.results[0].context_mismatch is None
+    assert result.results[1].context_mismatch is not None
+    assert result.results[1].context_mismatch.call_context_id == CTX
 
 
 def test_forget_context_mismatch_is_exported():
@@ -244,6 +271,39 @@ def test_cli_forget_prints_the_single_form_mismatch():
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["context_mismatch"] == MISMATCH
     assert client.forget.call_args.kwargs["context_id"] == CTX
+    assert result.stderr.splitlines() == [
+        f"Note: the memory was deleted from context {OTHER_CTX}, not from the context this "
+        f"call named ({CTX}): a forget by id is not limited to that context."
+    ]
+
+
+def test_cli_forget_prints_no_note_for_a_same_context_delete():
+    reply = {
+        "status": "success",
+        "deleted_count": 1,
+        "memory_ids": [MEM_A],
+        "context_id": CTX,
+        "context_name": "dev",
+    }
+    result, _ = _invoke("forget", "-m", MEM_A, forget=reply)
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+
+
+def test_cli_forget_note_shows_only_uuid_context_ids():
+    reply = {
+        "status": "success",
+        "deleted_count": 1,
+        "memory_ids": [MEM_A],
+        "context_id": "notes\x1b[2J",
+        "context_mismatch": {"call_context_id": "not-a-uuid\x1b[2J", "call_context_name": "x"},
+    }
+    result, _ = _invoke("forget", "-m", MEM_A, forget=reply)
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        "Note: the memory was deleted from another context, not from the context this "
+        "call named: a forget by id is not limited to that context."
+    ]
 
 
 def test_cli_forget_ids_prints_each_rows_mismatch():
@@ -269,6 +329,38 @@ def test_cli_forget_ids_prints_each_rows_mismatch():
     assert printed["results"][0]["context_mismatch"] == MISMATCH
     assert printed["results"][1]["context_mismatch"] is None
     assert "context_mismatch" not in printed
+    assert result.stderr.splitlines() == [
+        f"Note: 1 deleted memory was in another context than the one this call named ({CTX}): "
+        "a forget by id is not limited to that context; context_mismatch is on its row."
+    ]
+
+
+def test_cli_forget_ids_note_counts_rows_and_hides_non_uuid_ids():
+    odd = {"call_context_id": "not-a-uuid\x1b[2J", "call_context_name": "dev"}
+    reply = ForgetBatchResult.model_validate(
+        _batch_reply(
+            [
+                {"memory_id": MEM_A, "status": "deleted", "context_mismatch": odd},
+                {"memory_id": MEM_B, "status": "deleted", "context_mismatch": odd},
+                {"memory_id": MEM_C, "status": "skipped"},
+            ]
+        )
+    )
+    result, _ = _invoke("forget", "--ids", f"{MEM_A},{MEM_B},{MEM_C}", forget=reply)
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        "Note: 2 deleted memories were in another context than the one this call named: "
+        "a forget by id is not limited to that context; context_mismatch is on their rows."
+    ]
+
+
+def test_cli_forget_ids_prints_no_note_without_a_mismatch():
+    reply = ForgetBatchResult.model_validate(
+        _batch_reply([{"memory_id": MEM_A, "status": "deleted", "context_id": CTX}])
+    )
+    result, _ = _invoke("forget", "--ids", MEM_A, forget=reply)
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
 
 
 def test_cli_forget_help_says_the_context_does_not_filter_ids():

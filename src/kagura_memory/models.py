@@ -2891,7 +2891,10 @@ class ForgetIdResult(BaseModel):
     (:class:`ForgetContextMismatch`), naming the call's context. ``None`` on
     a same-context deletion, on ``skipped`` and ``error`` rows, on a
     deletion whose context the server could not tell, and from an older
-    server.
+    server. It is read fail-open, like ``plan_headroom``: the memory is
+    already deleted when it arrives, so a value that is not a valid
+    :class:`ForgetContextMismatch` reads as ``None`` instead of failing the
+    reply (a caller would resend and get every id back as ``skipped``).
     """
 
     model_config = ConfigDict(extra="allow")
@@ -2904,6 +2907,14 @@ class ForgetIdResult(BaseModel):
     context_id: str | None = None
     context_name: str | None = None
     context_mismatch: ForgetContextMismatch | None = None
+
+    @field_validator("context_mismatch", mode="before")
+    @classmethod
+    def _context_mismatch_fail_open(cls, value: Any) -> ForgetContextMismatch | None:
+        try:
+            return None if value is None else ForgetContextMismatch.model_validate(value)
+        except ValidationError:
+            return None
 
 
 class ForgetBatchResult(_ContextEcho):
