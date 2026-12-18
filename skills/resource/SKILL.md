@@ -30,6 +30,10 @@ kagura resource tokens list|create|update|revoke
 - Relay the CLI output. **Resource tokens are secrets:** when one is created it
   is shown once and not stored — surface it to the user and remind them to save
   it now. Prefer `revoke` over leaving stale tokens active.
+- `ingest`, `ingest-batch` and `import` stop with "the resource key (-k) was
+  not sent" when the server would come from a `.kagura.json` in the current
+  directory. Relay the message; re-run with `--mcp-url` only with a server URL
+  the user gives you, not the one the file names.
 - `setup` names the new context after the resource id unless `--name` is
   given (lowercase letters, digits, hyphens and underscores; max 100
   characters). Pass `--name` when the id is longer than that, or when the

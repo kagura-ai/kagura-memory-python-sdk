@@ -485,6 +485,7 @@ async with KaguraClient() as client:
     gone = await client.forget("ctx-uuid", memory_ids=ids)
     print(gone.succeeded, [r.status for r in gone.results])  # deleted | skipped | error
     print([(r.memory_id, r.context_name) for r in gone.results])  # each row's context (v0.209.0+)
+    print([r.context_mismatch for r in gone.results])  # the call's context, when not the row's (v0.211.0+)
 
     back = await client.restore_memory(ids[0])        # server v0.208.0+; no default context
     print(back.restored, back.context_name, back.note)  # restored=False: it was not deleted
@@ -512,6 +513,18 @@ drop `atomic`. An atomic batch over the daily quota raises `KaguraQuotaError`, a
 each plan cap at 80 % or more of its limit on `bootstrap` and `remember_batch` (typed as
 `PlanHeadroomNotice`) and on the `remember` / `update_memory` dicts; below 80 % it is absent, and
 a write shows it at most hourly.
+
+From server v0.211.0, a write by memory id names the memory's own context. A by-id `forget`
+deletes the memory wherever it is (the call's `context_id` does not filter it); when that is not
+the call's context, the single-form dict carries `context_mismatch` (`call_context_id`,
+`call_context_name`) next to `context_name`, and with `memory_ids` each such `deleted` row does
+(`ForgetIdResult.context_mismatch`, read fail-open; never on `skipped` / `error` rows), and
+`kagura forget` prints a note on stderr. `update_memory(memory_id=...)` returns `context_id`,
+`context_name`, `context_display_name`, `context_is_private` and `context_is_locked` for the
+edited memory's own context, which can differ from the `context_id` you passed; when its name
+cannot be read after the commit, `context_id` stays and the name and flags are `None`. The
+`external_id` (upsert) form keeps the call's context. The `recall` guide (v0.211.0) also explains
+`also_current` omissions, retiring a folded version, equal scores and `target_superseded_by`.
 
 From server v0.156.0 a `remember_batch` item may repeat `dedupe` / `tags_normalize` / `verbose`
 with the batch's value; when the batch leaves one unset and the items carrying it agree, the
@@ -914,15 +927,15 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 ## SDK ↔ memory-cloud Compatibility
 
-`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.57.0 is checked against memory-cloud up to **0.210.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
+`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.58.0 is checked against memory-cloud up to **0.211.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
+| [0.58.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0580) | 0.211.0 | `ForgetContextMismatch` and `ForgetIdResult.context_mismatch` for a by-id `forget` of a memory in another context, `update_memory` by `memory_id` names the edited memory's context (0.211.0); `--mcp-url` on `resource ingest` / `ingest-batch` / `import` and `secret put` / `rotate` / `grant`, which stop before sending a typed value to a server only a current-directory `.kagura.json` names; `filelock>=4.3.0` in the ingest extras |
 | [0.57.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0570) | 0.210.0 | `restore_memory`, `RestoreMemoryResult` and `kagura restore` (no default context), `restored` events in the change log (0.208.0); `rollback_session`'s `blocked` status and `SessionRollbackBlocked`, the context of each `forget` row (0.209.0); `kagura bootstrap --notices off` for headless runs (0.161.0); docs for `also_current`, `target_superseded_by`, `matched`, the new write hints and Japanese `event_phrase` |
 | [0.56.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0560) | 0.202.0 | `recall(verbosity="minimal")` and `kagura recall --verbosity minimal`: rows without score, importance and timestamps, a reply without the context fields, `related_tags` and `hint`; `recall`'s `max_chars` from 2,000 (every other call keeps 10,000), `verbosity="full"` under 10,000 refused locally (0.202.0) |
 | [0.55.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0550) | 0.200.0 | `recall(semantic_weight=, bm25_weight=)`, `kagura recall --semantic-weight/--bm25-weight` and `RecallHybridWeights` for the reply's `hybrid_weights`; `ServerFeatures.user_fact_mark` / `store_turns` / `content_chunks`; `turn_memories` of `get_usage` follows the plan where the user-fact mark is plan-gated (0.200.0) |
 | [0.54.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0540) | 0.196.0 | `StoreTurns.unjudged_count` / `unjudged_hold_days`, `ContextStats.turns_unjudged` (0.194.0); `KaguraStoreTurnsOffError` for a `conversation` write where turns are not stored, `RememberBatchItemResult.store_turns_off`, `StoreTurns.can_turn_off` (0.195.0); `MemberAPIKey.issued_by_other` (0.196.0). Removed: `update_context(store_turns_ack=)`, `set_store_turns(ack=)` and turning `store_turns` on (a person does it in the web UI from memory-cloud 0.195.0) |
-| [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | Stored conversation turns: `update_context(store_turns=, store_turns_ack=)`, `MemoryClient.get_store_turns` / `set_store_turns`, the `context.store_turns` block, `include_turns`, the turn pool; `update_search_config(user_fact_mark=)` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
 
 Every release back to 0.13.x, with each surface's floor, how the SDK reads a server version, and the full notes: **[docs/compatibility.md](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md)**.
 
@@ -1061,6 +1074,19 @@ prompt, it writes the entry for `--mcp-url` (or the URL you type at the prompt,
 which then has no default). `kagura setup claude --profile` leaves the file's
 `mcp_url` alone when the file holds an `api_key`, so that key keeps its own
 URL; remove the key from the file for the CLI to use the profile.
+
+A value you type or pipe in for one command rides on the account
+credential's request: the resource key of `kagura resource ingest`,
+`ingest-batch` and `import` (`-k`), the value of `kagura secret put` and
+`secret rotate`, and the secret `secret grant` decrypts and re-encrypts to the
+recipients the server lists. These commands take `--mcp-url` for the server to
+send it to; the credential the chain resolves goes there too. Without it, when
+the account credential is the `api_key` of a `.kagura.json` in the current
+directory (not your home directory; a `./.kagura.json` that links to a file
+elsewhere counts too) and that file's `mcp_url` would be the server, they stop with exit 1 before sending anything (`put` and `rotate`
+before reading the value), name the file and its URL, and say to pass
+`--mcp-url` with that server's URL. A home-directory file, `KAGURA_API_KEY`, an
+OAuth profile and the default URL are unchanged.
 
 ### Diagnostics (`kagura doctor`)
 

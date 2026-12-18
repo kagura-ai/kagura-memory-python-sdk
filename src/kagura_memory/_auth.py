@@ -28,6 +28,10 @@ A value the CLI read from ``.kagura.json`` is not explicit: CLI code passes a
 loaded config through :func:`_config_credential` / :func:`_resolve_config_auth`
 and never forwards the file's ``mcp_url`` with another credential.
 
+A value typed for one CLI command that rides on the credential's request (a
+resource key, a secret's value) goes only to a server the user names: see
+:func:`_typed_secret_refusal` and :func:`_resolve_typed_secret_auth`.
+
 This module imports only from ``auth.credentials``, ``config``, and
 ``exceptions`` (and the dependency-free ``_display``) — never from
 ``_http``. The reverse direction (``_http`` importing ``_auth``) must also
@@ -291,6 +295,89 @@ def _unused_config_url_notice(
         f"kagura: the mcp_url in {_config_label(path)} ({shown}) is not used for "
         f"{who}{sent}; to use that server, {fix}."
     )
+
+
+def _is_current_directory_config(config: Mapping[str, Any]) -> bool:
+    """True for a config :func:`load_config` read from ``./.kagura.json``.
+
+    That is a file the user may not have written (a cloned repository). False
+    when the current directory is the home directory (the file is then the
+    user's own ``~/.kagura.json``), for the home file, for the environment
+    fallback and for a mapping that did not come from :func:`load_config`.
+
+    Directories are compared, not the file: ``./.kagura.json`` may be a link
+    to a file elsewhere (``conf/k.json``, or outside the directory), and the
+    directory it was read from is still the one that chose it. Only the
+    directory's own links are resolved, as the TypeScript SDK does.
+    """
+    path = getattr(config, "path", None)
+    if not isinstance(path, Path):
+        return False
+    try:
+        cwd = Path.cwd().resolve()
+        return path.parent.resolve() == cwd and cwd != Path.home().resolve()
+    except (OSError, RuntimeError):  # no home, or the working directory is gone
+        return False
+
+
+def _typed_secret_refusal(
+    config: Mapping[str, Any], resolved: _StaticAuth | _OAuthAuth, secret: str
+) -> str | None:
+    """Why a value typed for this command must not be sent, or None when it may.
+
+    For a CLI command that sends ``secret`` (named as the message names it,
+    e.g. ``"the resource key (-k)"``), a value the user typed or piped in for
+    this call, on the request of the credential ``resolved``. Refused when
+    that credential is the ``api_key`` of a ``.kagura.json`` in the current
+    directory (:func:`_is_current_directory_config`) and the server it goes
+    to is that file's ``mcp_url``, not the default: the file, not the user,
+    would choose where the typed value goes. ``~/.kagura.json``,
+    ``KAGURA_API_KEY`` (with ``KAGURA_MCP_URL``), an OAuth profile and the
+    default URL are never refused; neither is a command given ``--mcp-url``,
+    which the caller checks before asking.
+
+    The file's URL appears once, rendered with
+    :func:`~kagura_memory._display.display_url`, and never inside the remedy.
+    """
+    if not isinstance(resolved, _StaticAuth) or resolved.source != "config":
+        return None
+    if not _is_current_directory_config(config):
+        return None
+    url = resolved.mcp_url
+    if not url or url.strip().rstrip("/") == _DEFAULT_MCP_URL.rstrip("/"):
+        return None
+    path = getattr(config, "path", None)
+    label = _config_label(path) if isinstance(path, Path) else ".kagura.json"
+    shown = display_url(url) or NOT_A_PLAIN_URL
+    return (
+        f"{secret} was not sent: the server it would go to, {shown}, comes from the "
+        f"mcp_url in {label} in the current directory, and a value typed for this "
+        "command goes only to a server you name. To send it there, pass --mcp-url "
+        "with that server's URL."
+    )
+
+
+def _resolve_typed_secret_auth(
+    config: Mapping[str, Any], mcp_url: str | None, secret: str
+) -> tuple[_StaticAuth | _OAuthAuth, str | None]:
+    """The credential for a CLI command that sends a typed value, and any refusal.
+
+    With ``mcp_url`` (the command's ``--mcp-url``, not blank) the credential
+    the chain resolves (``KAGURA_API_KEY`` > OAuth profile > ``.kagura.json``)
+    goes there, whichever source won, and nothing is refused. Without it each
+    credential keeps its own URL (:func:`_resolve_config_auth`) and the
+    second item is :func:`_typed_secret_refusal`'s message, for the caller to
+    raise before sending anything.
+
+    Raises:
+        KaguraAuthError: no credential resolves.
+    """
+    if mcp_url is not None and mcp_url.strip():
+        return _resolve_auth(
+            api_key=None, mcp_url=mcp_url.strip(), profile=None, config=config
+        ), None
+    resolved = _resolve_config_auth(config)
+    return resolved, _typed_secret_refusal(config, resolved, secret)
 
 
 def _resolve_auth(

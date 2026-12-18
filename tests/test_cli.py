@@ -3398,7 +3398,7 @@ def test_feature_error_shows_required_plan(monkeypatch):
     client.create_token.side_effect = KaguraFeatureNotAvailableError(
         "Feature 'resources' not available on M plan.", feature="resources", required_plan="promax"
     )
-    monkeypatch.setattr("kagura_memory.cli._get_resource_client", lambda: client)
+    monkeypatch.setattr("kagura_memory.cli._get_resource_client", lambda **_: client)
 
     result = CliRunner().invoke(main, ["resource", "tokens", "create", "-r", "products"])
     assert result.exit_code != 0
@@ -3463,7 +3463,7 @@ def test_resource_indexer_status_shows_quota_deferred_run(monkeypatch):
     client._client = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=body))
     )
-    monkeypatch.setattr("kagura_memory.cli._get_resource_client", lambda: client)
+    monkeypatch.setattr("kagura_memory.cli._get_resource_client", lambda **_: client)
 
     result = CliRunner().invoke(main, ["resource", "indexer-status", "-r", "products"])
     assert result.exit_code == 0, result.output
@@ -3927,7 +3927,7 @@ def test_resource_tokens_revoke_and_update_accept_string_ids(monkeypatch):
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=None)
     client.update_token.return_value = MagicMock(model_dump_json=lambda indent=None: "{}")
-    monkeypatch.setattr("kagura_memory.cli._get_resource_client", lambda: client)
+    monkeypatch.setattr("kagura_memory.cli._get_resource_client", lambda **_: client)
 
     result = CliRunner().invoke(main, ["resource", "tokens", "revoke", rtok])
     assert result.exit_code == 0, result.output

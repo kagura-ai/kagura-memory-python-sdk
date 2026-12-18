@@ -2428,9 +2428,14 @@ dropped (:func:`_plan_headroom_or_none`)."""
 class _ContextEcho(BaseModel):
     """The ``context_*`` fields every context-scoped MCP reply echoes.
 
-    They name the context the call ran in — useful when the context came
-    from the MCP URL's ``?context=`` default. ``None`` when the server did
-    not send them.
+    Most replies name the context the call ran in — useful when the context
+    came from the MCP URL's ``?context=`` default. A reply about memories
+    found by id names the context those memories are in instead, which can
+    differ from the call's: ``forget`` by id (memory-cloud v0.209.0+, see
+    :class:`ForgetBatchResult`), ``restore_memory`` (see
+    :class:`RestoreMemoryResult`) and ``update_memory`` by ``memory_id``
+    (v0.211.0+, see :meth:`~kagura_memory.KaguraClient.update_memory`).
+    ``None`` when the server did not send them.
     """
 
     context_id: str | None = None
@@ -2849,6 +2854,23 @@ class RememberBatchResult(_ContextEcho):
     plan_headroom: PlanHeadroom = None
 
 
+class ForgetContextMismatch(BaseModel):
+    """``context_mismatch`` on a by-id ``forget`` (memory-cloud v0.211.0+, #3235).
+
+    The call's context, passed or filled in from the connection's default,
+    when the deleted memory was in another one: a by-id ``forget`` deletes
+    the memory wherever it is, and the call's ``context_id`` does not filter
+    it. Informational; nothing is refused because of it. ``call_context_name``
+    is that context's name as the server read it. Keys a newer server adds
+    land in ``model_extra``.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    call_context_id: str
+    call_context_name: str | None
+
+
 class ForgetIdResult(BaseModel):
     """One ``forget(memory_ids=...)`` row, in request order.
 
@@ -2863,6 +2885,16 @@ class ForgetIdResult(BaseModel):
     the memory was in (memory-cloud v0.209.0+, #3224): a by-id forget
     deletes the memory in whichever context it is, which can differ from
     the call's. ``None`` on the other rows and from an older server.
+
+    From memory-cloud v0.211.0 (#3235) a ``deleted`` row whose context is
+    not the call's also carries ``context_mismatch``
+    (:class:`ForgetContextMismatch`), naming the call's context. ``None`` on
+    a same-context deletion, on ``skipped`` and ``error`` rows, on a
+    deletion whose context the server could not tell, and from an older
+    server. It is read fail-open, like ``plan_headroom``: the memory is
+    already deleted when it arrives, so a value that is not a valid
+    :class:`ForgetContextMismatch` reads as ``None`` instead of failing the
+    reply (a caller would resend and get every id back as ``skipped``).
     """
 
     model_config = ConfigDict(extra="allow")
@@ -2874,6 +2906,15 @@ class ForgetIdResult(BaseModel):
     correlation_id: str | None = None
     context_id: str | None = None
     context_name: str | None = None
+    context_mismatch: ForgetContextMismatch | None = None
+
+    @field_validator("context_mismatch", mode="before")
+    @classmethod
+    def _context_mismatch_fail_open(cls, value: Any) -> ForgetContextMismatch | None:
+        try:
+            return None if value is None else ForgetContextMismatch.model_validate(value)
+        except ValidationError:
+            return None
 
 
 class ForgetBatchResult(_ContextEcho):
@@ -2890,6 +2931,8 @@ class ForgetBatchResult(_ContextEcho):
     With nothing deleted they name the call's context. ``help`` (v0.208.0+,
     #3216) comes when something was deleted and names
     :meth:`~kagura_memory.KaguraClient.restore_memory`.
+    ``context_mismatch`` (v0.211.0+, #3235) is on the rows only
+    (:attr:`ForgetIdResult.context_mismatch`), never at the top level.
     """
 
     model_config = ConfigDict(extra="ignore")

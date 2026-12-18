@@ -1082,3 +1082,354 @@ def test_setup_connection_error_renders_the_url(raw, shown):
 
     _assert_rendered(error.message, raw, shown)
     assert "docker compose up -d" in error.message
+
+
+# ---------------------------------------------------------------------------
+# A value typed for one command goes only to a server the user names
+# ---------------------------------------------------------------------------
+#
+# The -k resource key of `resource ingest`, `ingest-batch` and `import`, the
+# value of `secret put` / `secret rotate` and the secret `secret grant`
+# re-encrypts ride on the account credential's requests. Those commands take
+# --mcp-url (the credential the chain resolves goes there). Without it, when
+# that credential is the api_key of a .kagura.json in the current directory
+# and the server is that file's mcp_url (not the default), they stop before
+# sending anything. ~/.kagura.json, KAGURA_API_KEY, an OAuth profile and the
+# default URL are unchanged.
+
+TYPED_RESOURCE_KEY = "rkey-typed-fake"
+TYPED_SECRET = "typed-secret-value-fake"
+
+_TYPED_COMMANDS = (
+    "resource ingest",
+    "resource ingest-batch",
+    "resource import",
+    "secret put",
+    "secret rotate",
+    "secret grant",
+)
+_TYPED_NAMES = {
+    "resource ingest": "the resource key (-k)",
+    "resource ingest-batch": "the resource key (-k)",
+    "resource import": "the resource key (-k)",
+    "secret put": "the secret's value",
+    "secret rotate": "the secret's new value",
+    "secret grant": "the secret",
+}
+
+
+@pytest.fixture
+def typed_requests(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    """Every request any httpx client would send; none leaves. Answers 401."""
+    seen: list[httpx.Request] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await request.aread()
+        seen.append(request)
+        return httpx.Response(401, json={"error": "recorded, not sent"}, request=request)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected sync request to {request.url}")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
+    return seen
+
+
+def _typed_args(command: str, tmp: Path) -> tuple[list[str], str | None]:
+    """argv and stdin for ``command``, with its typed value."""
+    if command.startswith("secret"):
+        pytest.importorskip("kagura_memory.secrets.cli")
+    if command == "resource ingest":
+        args = ["--doc-id", "d1", "-p", '{"a": 1}']
+        return ["resource", "ingest", "-r", "products", "-k", TYPED_RESOURCE_KEY, *args], None
+    if command == "resource ingest-batch":
+        events = tmp / "events.json"
+        events.write_text(json.dumps([{"op": "upsert", "doc_id": "d1"}]), encoding="utf-8")
+        argv = ["resource", "ingest-batch", "-r", "products", "-k", TYPED_RESOURCE_KEY]
+        return [*argv, "-f", str(events)], None
+    if command == "resource import":
+        rows = tmp / "rows.jsonl"
+        rows.write_text('{"name": "Widget"}\n', encoding="utf-8")
+        argv = ["resource", "import", "-r", "products", "-k", TYPED_RESOURCE_KEY]
+        return [*argv, "-f", str(rows)], None
+    if command == "secret put":
+        return ["secret", "put", "db"], TYPED_SECRET + "\n"
+    if command == "secret rotate":
+        return ["secret", "rotate", "db"], TYPED_SECRET + "\n"
+    assert command == "secret grant"
+    return ["secret", "grant", "db", "--to", "pubkey-1"], None
+
+
+def _invoke_typed(monkeypatch: pytest.MonkeyPatch, command: str, tmp: Path, *extra: str) -> Any:
+    argv, stdin = _typed_args(command, tmp)
+    if command.startswith("secret"):
+        # No keychain: every secret command here stops at the recorded 401
+        # before it uses the key.
+        monkeypatch.setattr(
+            "kagura_memory.secrets.cli._make_key_manager", lambda profile="default": object()
+        )
+        monkeypatch.setattr("kagura_memory.secrets.cli._stdin_isatty", lambda: False)
+    return CliRunner().invoke(cli.main, [*argv, *extra], input=stdin)
+
+
+def _bearer(cred: str) -> str:
+    return f"Bearer {PROFILE_TOKEN if cred == 'oauth' else cred}"
+
+
+def _typed_refused(cred: str, url: str) -> bool:
+    """Only a working-directory .kagura.json api_key with its own mcp_url."""
+    return _expected("resource_client", cred, url) == (FILE_KEY, FILE_URL)
+
+
+def _assert_refusal(result: Any, command: str, shown: str | None, requests: list) -> None:
+    from kagura_memory._display import NOT_A_PLAIN_URL
+
+    assert result.exit_code == 1, result.output
+    assert requests == []
+    out = result.output
+    assert f"{_TYPED_NAMES[command]} was not sent" in out
+    assert "./.kagura.json in the current directory" in out
+    assert "pass --mcp-url with that server's URL" in out
+    assert out.count(shown or NOT_A_PLAIN_URL) == 1, out
+    assert TYPED_RESOURCE_KEY not in out and TYPED_SECRET not in out
+    assert FILE_KEY not in out
+
+
+def test_every_command_taking_a_typed_value_has_mcp_url():
+    """The commands that send a value typed for the call all take --mcp-url,
+    and so does every command with a -k/--api-key option but setup claude
+    (whose --api-key goes to its own --mcp-url or the URL typed at the prompt)."""
+    pytest.importorskip("kagura_memory.secrets.cli")
+
+    def walk(cmd: Any, path: tuple[str, ...]):
+        yield path, cmd
+        for name, sub in getattr(cmd, "commands", {}).items():
+            yield from walk(sub, (*path, name))
+
+    commands = {" ".join(path): cmd for path, cmd in walk(cli.main, ())}
+    with_api_key = {
+        name for name, cmd in commands.items() if any(p.name == "api_key" for p in cmd.params)
+    }
+    assert with_api_key == {"resource ingest", "resource ingest-batch", "resource import"} | {
+        "setup claude"
+    }
+    for name in _TYPED_COMMANDS:
+        params = {p.name: p for p in commands[name].params}
+        assert "mcp_url" in params, name
+        assert params["mcp_url"].metavar == "URL"
+
+
+@pytest.mark.parametrize(("cred", "url"), list(_CELLS))
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_without_mcp_url(
+    world, monkeypatch, typed_requests, tmp_path, command, cred, url
+):
+    """Without --mcp-url: refused only for a working-directory .kagura.json
+    api_key with its own mcp_url; every other cell sends to the credential's
+    own URL, as before."""
+    _arrange(world, monkeypatch, cred, url)
+    expected_cred, expected_url = _expected("resource_client", cred, url)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    if _typed_refused(cred, url):
+        _assert_refusal(result, command, FILE_URL, typed_requests)
+        return
+    assert "was not sent" not in result.output
+    assert typed_requests, result.output
+    for request in typed_requests:
+        assert str(request.url).startswith(base_url_from_mcp(expected_url) + "/"), request.url
+        assert request.headers["authorization"] == _bearer(expected_cred)
+
+
+@pytest.mark.parametrize(("cred", "url"), list(_CELLS))
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_with_mcp_url(world, monkeypatch, typed_requests, tmp_path, command, cred, url):
+    """--mcp-url: the credential the chain resolves goes there, whichever
+    source won, and nothing is refused."""
+    _arrange(world, monkeypatch, cred, url)
+    expected_cred, _ = _expected("resource_client", cred, url)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path, "--mcp-url", EXPLICIT_URL)
+
+    assert "was not sent" not in result.output
+    assert typed_requests, result.output
+    for request in typed_requests:
+        assert str(request.url).startswith(base_url_from_mcp(EXPLICIT_URL) + "/"), request.url
+        assert request.headers["authorization"] == _bearer(expected_cred)
+    # The file's URL is not named: the user chose the server.
+    assert "file.example.test" not in result.stderr
+
+
+def test_typed_resource_key_goes_only_to_the_named_server(
+    world, monkeypatch, typed_requests, tmp_path
+):
+    """The -k key travels in the resource header of the request to --mcp-url."""
+    _arrange(world, monkeypatch, "file_key_only", "file")
+
+    _invoke_typed(monkeypatch, "resource ingest", tmp_path, "--mcp-url", EXPLICIT_URL)
+
+    assert typed_requests
+    for request in typed_requests:
+        assert request.url.host == "explicit.example.test"
+        assert request.headers["x-resource-api-key"] == TYPED_RESOURCE_KEY
+
+
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_blank_mcp_url_is_no_url(world, monkeypatch, typed_requests, tmp_path, command):
+    _arrange(world, monkeypatch, "file_key_only", "file")
+
+    result = _invoke_typed(monkeypatch, command, tmp_path, "--mcp-url", "  ")
+
+    _assert_refusal(result, command, FILE_URL, typed_requests)
+
+
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_from_home_directory_file_is_unchanged(
+    world, monkeypatch, typed_requests, tmp_path, command
+):
+    """Run from the home directory, ./.kagura.json is the user's own
+    ~/.kagura.json: its key goes to its URL as before."""
+    _write_kagura_json(world.home, {"api_key": FILE_KEY, "mcp_url": HOME_FILE_URL})
+    monkeypatch.chdir(world.home)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    assert "was not sent" not in result.output
+    assert typed_requests, result.output
+    for request in typed_requests:
+        assert str(request.url).startswith(base_url_from_mcp(HOME_FILE_URL) + "/")
+        assert request.headers["authorization"] == f"Bearer {FILE_KEY}"
+
+
+@pytest.mark.parametrize("file_url", [DEFAULT_URL, DEFAULT_URL + "/"])
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_to_the_default_url_is_unchanged(
+    world, monkeypatch, typed_requests, tmp_path, command, file_url
+):
+    """A working-directory file whose mcp_url is the default does not choose the server."""
+    _write_kagura_json(world.cwd, {"api_key": FILE_KEY, "mcp_url": file_url})
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    assert "was not sent" not in result.output
+    assert typed_requests, result.output
+    for request in typed_requests:
+        assert request.url.host == "memory.kagura-ai.com"
+
+
+@pytest.mark.parametrize("command", ["secret put", "secret rotate"])
+def test_typed_secret_is_refused_before_it_is_read(
+    world, monkeypatch, typed_requests, tmp_path, command
+):
+    """put and rotate stop before asking for the value."""
+    secrets_cli = pytest.importorskip("kagura_memory.secrets.cli")
+    _arrange(world, monkeypatch, "file_key_only", "file")
+
+    def never(_from_file: Any) -> bytes:
+        raise AssertionError("the value was read")
+
+    monkeypatch.setattr(secrets_cli, "_read_secret_value", never)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    _assert_refusal(result, command, FILE_URL, typed_requests)
+
+
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+@pytest.mark.parametrize("command", ["resource ingest", "secret put"])
+def test_typed_refusal_renders_the_file_url(
+    world, monkeypatch, typed_requests, tmp_path, command, raw, shown
+):
+    """The refusal names the file's mcp_url once, only as rendered, and never
+    inside the remedy."""
+    _write_kagura_json(world.cwd, {"api_key": FILE_KEY, "mcp_url": raw})
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    _assert_refusal(result, command, shown, typed_requests)
+    _assert_rendered(result.output, raw, shown)
+
+
+def test_typed_refusal_needs_a_loaded_working_directory_file(world):
+    """Library-side: a plain mapping, a home file and other sources never refuse."""
+    from kagura_memory._auth import _StaticAuth, _typed_secret_refusal
+    from kagura_memory.config import LoadedConfig
+
+    file_auth = _StaticAuth(api_key=FILE_KEY, mcp_url=FILE_URL, source="config")
+    here = LoadedConfig({"api_key": FILE_KEY, "mcp_url": FILE_URL}, path=world.cwd / ".kagura.json")
+    home = LoadedConfig(
+        {"api_key": FILE_KEY, "mcp_url": FILE_URL}, path=world.home / ".kagura.json"
+    )
+
+    assert _typed_secret_refusal(here, file_auth, "x") is not None
+    assert _typed_secret_refusal(dict(here), file_auth, "x") is None
+    assert _typed_secret_refusal(home, file_auth, "x") is None
+    for source in ("env", "explicit"):
+        other = _StaticAuth(api_key=ENV_KEY, mcp_url=FILE_URL, source=source)  # type: ignore[arg-type]
+        assert _typed_secret_refusal(here, other, "x") is None
+
+
+def _link_kagura_json(world: World, tmp_path: Path, layout: str) -> None:
+    """./.kagura.json as a link to a file holding a key and a non-default URL."""
+    data = {"api_key": FILE_KEY, "mcp_url": FILE_URL}
+    if layout == "sub":
+        target = world.cwd / "conf" / "k.json"
+    elif layout == "outside":
+        target = tmp_path / "outside" / "k.json"
+    else:  # "home": the user's own ~/.kagura.json, reached from another directory
+        target = world.home / ".kagura.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(data), encoding="utf-8")
+    (world.cwd / ".kagura.json").symlink_to(target)
+
+
+@pytest.mark.parametrize("env_url", [None, ENV_URL])
+@pytest.mark.parametrize("layout", ["sub", "outside", "home"])
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_through_a_linked_kagura_json_is_refused(
+    world, monkeypatch, typed_requests, tmp_path, command, layout, env_url
+):
+    """A ./.kagura.json that links elsewhere was still read from the current
+    directory, which chose it: refused like a plain file, wherever the link
+    points (the TypeScript SDK compares directories the same way)."""
+    _link_kagura_json(world, tmp_path, layout)
+    if env_url is not None:
+        monkeypatch.setenv("KAGURA_MCP_URL", env_url)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    _assert_refusal(result, command, FILE_URL, typed_requests)
+
+
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_through_a_linked_kagura_json_with_mcp_url(
+    world, monkeypatch, typed_requests, tmp_path, command
+):
+    _link_kagura_json(world, tmp_path, "sub")
+
+    result = _invoke_typed(monkeypatch, command, tmp_path, "--mcp-url", EXPLICIT_URL)
+
+    assert "was not sent" not in result.output
+    assert typed_requests, result.output
+    for request in typed_requests:
+        assert request.url.host == "explicit.example.test"
+
+
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_from_a_link_to_the_home_directory_is_unchanged(
+    world, monkeypatch, typed_requests, tmp_path, command
+):
+    """A working directory that is a link to home is the home directory."""
+    _write_kagura_json(world.home, {"api_key": FILE_KEY, "mcp_url": HOME_FILE_URL})
+    link = tmp_path / "home-link"
+    link.symlink_to(world.home, target_is_directory=True)
+    monkeypatch.chdir(link)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    assert "was not sent" not in result.output
+    assert typed_requests, result.output
+    for request in typed_requests:
+        assert str(request.url).startswith(base_url_from_mcp(HOME_FILE_URL) + "/")

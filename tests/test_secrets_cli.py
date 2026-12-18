@@ -147,7 +147,7 @@ def km():
 def wired(monkeypatch, km):
     """Wire the CLI seams to a FakeSecretClient + the enrolled km."""
     fake = FakeSecretClient()
-    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda: fake)
+    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda **_: fake)
     monkeypatch.setattr(secret_cli, "_make_key_manager", lambda profile="default": km)
     return fake, km
 
@@ -169,7 +169,7 @@ def _active_pubkey(recipient: str) -> PubkeyResponse:
 
 def test_keygen_never_prints_private_key(monkeypatch):
     fake = FakeSecretClient()
-    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda: fake)
+    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda **_: fake)
     monkeypatch.setattr(
         secret_cli,
         "_make_key_manager",
@@ -185,7 +185,7 @@ def test_keygen_never_prints_private_key(monkeypatch):
 
 def test_keygen_no_register_skips_server(monkeypatch):
     fake = FakeSecretClient()
-    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda: fake)
+    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda **_: fake)
     monkeypatch.setattr(
         secret_cli,
         "_make_key_manager",
@@ -202,7 +202,7 @@ def test_keygen_is_idempotent_reuses_existing_key(monkeypatch):
     fake = FakeSecretClient()
     km = KeyManager(profile="default", store=_FakeStore())
     recipient, _ = km.enroll()
-    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda: fake)
+    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda **_: fake)
     monkeypatch.setattr(secret_cli, "_make_key_manager", lambda profile="default": km)
     result = CliRunner().invoke(secret, ["keygen"])
     assert result.exit_code == 0, result.output
@@ -568,7 +568,7 @@ def test_get_undecryptable_is_clean_error(monkeypatch, wired):
 
 def test_keygen_no_keychain_is_clean_error(monkeypatch):
     fake = FakeSecretClient()
-    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda: fake)
+    monkeypatch.setattr(secret_cli, "_get_secret_client", lambda **_: fake)
     monkeypatch.setattr(
         secret_cli,
         "_make_key_manager",
