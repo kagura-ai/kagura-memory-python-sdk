@@ -485,6 +485,7 @@ async with KaguraClient() as client:
     gone = await client.forget("ctx-uuid", memory_ids=ids)
     print(gone.succeeded, [r.status for r in gone.results])  # deleted | skipped | error
     print([(r.memory_id, r.context_name) for r in gone.results])  # each row's context (v0.209.0+)
+    print([r.context_mismatch for r in gone.results])  # the call's context, when not the row's (v0.211.0+)
 
     back = await client.restore_memory(ids[0])        # server v0.208.0+; no default context
     print(back.restored, back.context_name, back.note)  # restored=False: it was not deleted
@@ -914,15 +915,15 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 ## SDK ↔ memory-cloud Compatibility
 
-`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.57.0 is checked against memory-cloud up to **0.210.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
+`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.58.0 is checked against memory-cloud up to **0.211.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
+| [0.58.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0580) | 0.211.0 | `ForgetContextMismatch` and `ForgetIdResult.context_mismatch` for a by-id `forget` of a memory in another context, `update_memory` by `memory_id` names the edited memory's context (0.211.0); `--mcp-url` on `resource ingest` / `ingest-batch` / `import` and `secret put` / `rotate` / `grant`, which stop before sending a typed value to a server only a current-directory `.kagura.json` names; `filelock>=4.3.0` in the ingest extras |
 | [0.57.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0570) | 0.210.0 | `restore_memory`, `RestoreMemoryResult` and `kagura restore` (no default context), `restored` events in the change log (0.208.0); `rollback_session`'s `blocked` status and `SessionRollbackBlocked`, the context of each `forget` row (0.209.0); `kagura bootstrap --notices off` for headless runs (0.161.0); docs for `also_current`, `target_superseded_by`, `matched`, the new write hints and Japanese `event_phrase` |
 | [0.56.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0560) | 0.202.0 | `recall(verbosity="minimal")` and `kagura recall --verbosity minimal`: rows without score, importance and timestamps, a reply without the context fields, `related_tags` and `hint`; `recall`'s `max_chars` from 2,000 (every other call keeps 10,000), `verbosity="full"` under 10,000 refused locally (0.202.0) |
 | [0.55.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0550) | 0.200.0 | `recall(semantic_weight=, bm25_weight=)`, `kagura recall --semantic-weight/--bm25-weight` and `RecallHybridWeights` for the reply's `hybrid_weights`; `ServerFeatures.user_fact_mark` / `store_turns` / `content_chunks`; `turn_memories` of `get_usage` follows the plan where the user-fact mark is plan-gated (0.200.0) |
 | [0.54.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0540) | 0.196.0 | `StoreTurns.unjudged_count` / `unjudged_hold_days`, `ContextStats.turns_unjudged` (0.194.0); `KaguraStoreTurnsOffError` for a `conversation` write where turns are not stored, `RememberBatchItemResult.store_turns_off`, `StoreTurns.can_turn_off` (0.195.0); `MemberAPIKey.issued_by_other` (0.196.0). Removed: `update_context(store_turns_ack=)`, `set_store_turns(ack=)` and turning `store_turns` on (a person does it in the web UI from memory-cloud 0.195.0) |
-| [0.53.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0530) | 0.193.0 | Stored conversation turns: `update_context(store_turns=, store_turns_ack=)`, `MemoryClient.get_store_turns` / `set_store_turns`, the `context.store_turns` block, `include_turns`, the turn pool; `update_search_config(user_fact_mark=)` and the `context_off` state (0.193.0). Removed: `update_search_config(llm_selector_enabled=)`, `--[no-]llm-selector` and the selector fields of `SearchConfig` / `ServerFeatures` (memory-cloud 0.192.0 removed the selector; older replies still parse) |
 
 Every release back to 0.13.x, with each surface's floor, how the SDK reads a server version, and the full notes: **[docs/compatibility.md](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md)**.
 

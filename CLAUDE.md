@@ -11,7 +11,7 @@ Python SDK for Kagura Memory Cloud. Seven clients:
 - `AgentsClient` — REST client for the agent control plane: bootstrap (`POST /api/v1/agents/{agent_id}/bootstrap`) + registry/binding CRUD (owner/admin; server v0.49.0+)
 - `MemoryClient` — REST client for tool guardrails and stored conversation turns: `get_store_turns`/`set_store_turns` (`GET`/`PUT /api/v1/contexts/{id}/store-turns`, server v0.193.0+; read, turn off and retention only from v0.54.0, since memory-cloud v0.195.0 turns it on from a web session only), `load_guardrails` (`POST /api/v1/memory/guardrails`) + the `AGENTS.md` digest (`GET /api/v1/memory/guardrails/digest`) for API-key-only hooks and scripts (server v0.74.0+)
 
-Checked against memory-cloud up to **v0.210.0** (#373; v0.57.0). `MIN_SERVER_VERSION` stays **0.17.1** and is advisory; newer surfaces carry their own server floor in `docs/compatibility.md` (one section per SDK release, newest first; a release adds its section there and a row to the README's five-release summary).
+Checked against memory-cloud up to **v0.211.0** (v0.58.0). `MIN_SERVER_VERSION` stays **0.17.1** and is advisory; newer surfaces carry their own server floor in `docs/compatibility.md` (one section per SDK release, newest first; a release adds its section there and a row to the README's five-release summary).
 
 ## Development Workflow
 

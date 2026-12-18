@@ -151,6 +151,10 @@ _STALE_PHRASES = [
     "``restored`` too in the revision lane",
     # #373: the SDK is checked against memory-cloud v0.210.0.
     "Checked against memory-cloud up to **v0.202.0**",
+    # 0.58.0: the SDK is checked against memory-cloud v0.211.0.
+    "Checked against memory-cloud up to **v0.210.0**",
+    # memory-cloud v0.211.0 (#3237): an in-place update_memory names the memory's context.
+    "They name the context the call ran in",
 ]
 
 
@@ -877,6 +881,34 @@ def test_compat_0_57_section() -> None:
     assert "**How this was checked.**" in section
     assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
     assert "POST /api/v1/memory/{memory_id}/restore" in section
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_58_section() -> None:
+    """The 0.58.0 section names its ceiling (memory-cloud v0.211.0) and floors."""
+    section = _compat_sections()["0.58.0"]
+    assert _ceiling(section) == "0.211.0"
+    floors = _min_line(section)
+    for floor in (
+        "0.211.0 `ForgetContextMismatch` and `ForgetIdResult.context_mismatch`",
+        "in-place `update_memory` reply",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    for issue in ("3234", "3235", "3236", "3237"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks #{issue}"
+    for term in (
+        "does not filter",
+        "no top-level `context_mismatch`",
+        "`null`",
+        "`--mcp-url URL`",
+        "current directory",
+        "Behaviour change",
+        "`filelock>=4.3.0`",
+        "No call was made",
+    ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
     assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
 
 
