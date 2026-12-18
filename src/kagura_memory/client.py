@@ -1343,7 +1343,24 @@ class KaguraClient:
               later date wins; both are right: a ``related_to`` edge between
               them ends the mark. Nothing is changed for the caller. Not on
               ``user_facts`` rows or a superseded ``include_superseded`` row.
-              Rows stay dicts: read it with ``.get("also_current")``.
+              Rows stay dicts: read it with ``.get("also_current")``. It
+              leaves out an id the row already names in
+              ``supersede_candidate``, ``target_superseded_by``,
+              ``contradicts`` or ``folded`` (memory-cloud v0.211.0 guide,
+              #3234).
+            - Reading the marks together (memory-cloud v0.211.0 guide,
+              #3234). Equal ``score`` values are common under rank fusion
+              and say nothing about which row is current: compare dates (the
+              later ``observed_at``, else ``created_at``). A row whose
+              ``supersede_candidate`` carries ``target_superseded_by`` is
+              compared by date with the row that id names, not with the
+              candidate; it can be the older or the newer of the two. A
+              ``folded`` version is not superseded: a recall that does not
+              match the newest row returns it as a row of its own. Accepting
+              the newest row's suggestion retires only the version it names;
+              ``create_edge(source_id=<the newest row>, target_id=<a folded
+              id>, edge_type="supersedes")`` retires any one directly, and
+              ``include_superseded=True`` shows every version as a row.
 
         Since memory-cloud v0.78.0 (#1683) ``tools/list`` annotates ``recall``
         as not read-only and destructive: recall's Hebbian learning reweights
@@ -3135,6 +3152,17 @@ class KaguraClient:
             ``plan_headroom`` (memory-cloud v0.142.0+, #2615) comes as on
             :meth:`remember`.
 
+            Its ``context_id``, ``context_name``, ``context_display_name``,
+            ``context_is_private`` and ``context_is_locked``: for an
+            in-place edit (``memory_id``) from memory-cloud v0.211.0
+            (#3237) they name the edited memory's own context, which can
+            differ from ``context_id``, since the memory is edited where it
+            is. When that context's name cannot be read after the edit
+            committed, ``context_id`` is still that context and the name and
+            flags are ``None``. An older server named the call's context. An
+            upsert (``external_id``) writes into the call's context and
+            names it.
+
         Raises:
             ValueError: Checked before any request, mirroring the server's
                 ``validation_error``: neither or both of ``memory_id`` and
@@ -3414,10 +3442,21 @@ class KaguraClient:
             from ``context_id``: a by-id forget deletes the memory in
             whichever context it is (a ``query`` forget deletes matches of
             the call's context, and a call that deleted nothing names the
-            call's context). For ``memory_ids``: a
+            call's context). From memory-cloud v0.211.0 (#3235) a by-id
+            reply whose deleted memory was in another context than
+            ``context_id`` adds ``context_mismatch``, ``{call_context_id,
+            call_context_name}`` naming the call's context, next to
+            ``context_name``; the call's ``context_id`` does not filter a
+            by-id forget, and the field is informational. It is absent for a
+            same-context deletion, a ``query`` forget and a call that deleted
+            nothing. For ``memory_ids``: a
             :class:`~kagura_memory.models.ForgetBatchResult`, whose rows
             carry their own context and whose top-level pair is ``None``
-            when the deleted memories were in several contexts.
+            when the deleted memories were in several contexts; a
+            ``deleted`` row from another context carries
+            ``context_mismatch``
+            (:class:`~kagura_memory.models.ForgetContextMismatch`), never
+            the top level or a ``skipped`` / ``error`` row.
 
         Raises:
             ValueError: If none of ``memory_id``, ``query`` and

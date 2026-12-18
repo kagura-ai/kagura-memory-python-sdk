@@ -1656,6 +1656,10 @@ def update_memory(
     --expected-version makes the update fail, writing nothing, when another
     edit landed since you read the memory.
 
+    With --memory-id the memory is edited in the context it is in, and the
+    reply's context_* fields name that context (server v0.211.0+), which
+    can differ from --context-id.
+
     \b
     Examples:
       kagura update-memory -m MEM_UUID -s "updated summary"
@@ -1839,6 +1843,11 @@ def forget(context_id, memory_id, query, k, memory_ids):
     --query while recall is degraded (keyword-only). --ids reports each id
     as deleted, skipped (not found or not yours) or error; resend the ids
     whose error is not_attempted.
+
+    --context-id does not filter --memory-id / --ids: the memory is deleted
+    in whichever context it is, and the reply names that context. When it
+    is not the call's context, the reply adds context_mismatch naming the
+    call's (server v0.211.0+; with --ids, on such deleted rows only).
 
     \b
     Examples:

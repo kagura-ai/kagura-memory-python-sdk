@@ -179,7 +179,13 @@ Search options:
   ids whose `error` is `not_attempted`. When every id failed the command exits
   1 and prints those rows on stderr. From memory-cloud 0.209.0 `context_id` /
   `context_name` name the context the deleted memory was in (each `--ids` row
-  has its own; the top-level pair is null when they differ).
+  has its own; the top-level pair is null when they differ). `-c` does not
+  filter `-m` / `--ids`: from 0.211.0 `context_mismatch` names the context you
+  passed when the memory was in another one (on such `--ids` rows only) —
+  tell the user which context the memory was actually deleted from.
+- `update-memory -m` (memory-cloud 0.211.0+) edits the memory where it is: the
+  reply's `context_*` fields name that context, which can differ from `-c`
+  (`context_name` and the flags are null when the name could not be read).
 - `restore` (memory-cloud 0.208.0+) → `restored`: `false` means the memory was
   not deleted and nothing changed. It applies no default context: the memory
   comes back in the context it lives in, named in the reply. Its graph edges do
