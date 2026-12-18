@@ -135,6 +135,13 @@ Used by the CLI (`kagura` commands) and `load_config()` in Python code:
 
 Or use environment variables: `KAGURA_API_KEY`, `KAGURA_MCP_URL`, `KAGURA_CONTEXT_ID`
 
+The `mcp_url` in a `.kagura.json` is used only with the `api_key` in that same
+file. `KAGURA_API_KEY` goes to `KAGURA_MCP_URL` (else the default server) and an
+OAuth profile's token to the URL it was logged in against, whatever a
+`.kagura.json` in the current directory or your home says. When the file's
+`mcp_url` is not used and differs from the URL that is, `kagura` says so in one
+line on stderr. See [Which URL a credential goes to](#which-url-a-credential-goes-to).
+
 > Get your API key from the [Kagura Memory Cloud](https://github.com/kagura-ai/memory-cloud) Web UI: **Integrations > API Keys**
 
 > **Looking for `KaguraAgent`?** The LLM-powered session-analysis actor was
@@ -1016,6 +1023,40 @@ Credential resolution order when `KaguraClient()` is called with no
 arguments: `KAGURA_API_KEY` env (CI / service accounts always win) →
 `KAGURA_PROFILE` env or explicit `profile=` arg → `default_profile`
 from `~/.kagura/credentials.json` → legacy `.kagura.json`.
+
+#### Which URL a credential goes to
+
+Each credential is sent only to a URL from its own source, or to one you pass
+explicitly (`mcp_url=` in your code, `--mcp-url` / `--server` on the command
+line):
+
+| Credential | MCP URL |
+|---|---|
+| `api_key=` argument | `mcp_url=` argument, else the default |
+| `KAGURA_API_KEY` | `mcp_url=` argument, else `KAGURA_MCP_URL`, else the default; never a `.kagura.json` `mcp_url` |
+| OAuth profile | `mcp_url=` argument, else the profile's stored URL; never a `.kagura.json` `mcp_url` or `KAGURA_MCP_URL` |
+| `.kagura.json` `api_key` | the same file's `mcp_url`, else the default |
+
+A `.kagura.json` is read from the current directory first, then your home, so a
+directory you did not write (a cloned repository, say) cannot choose where your
+`KAGURA_API_KEY` or profile token goes. A blank `api_key` in the file is no key,
+and the file's `mcp_url` is then not used for whatever credential comes next.
+The CLI's MCP commands (`recall`, `remember`, `context`, …) rank a
+`.kagura.json` `api_key` above `KAGURA_API_KEY` and the profile; the REST
+commands (`files`, `resource`, `workspace member`, `secret`, `guardrails`) and
+`KaguraClient()` rank it last. Either way it keeps its own file's URL.
+`kagura ingest` uses only the key loaded with its config: the `.kagura.json`
+`api_key` with that file's `mcp_url`, or, where no `.kagura.json` is found,
+`KAGURA_API_KEY` with `KAGURA_MCP_URL`.
+
+To use another server, point the credential itself at it: set `KAGURA_MCP_URL`
+for `KAGURA_API_KEY`, log the profile in against that server
+(`kagura auth login --server https://<host>`), or put the `api_key` in the same
+`.kagura.json` as its `mcp_url`. When a `.kagura.json` `mcp_url` is not used
+and differs from the URL that is, the CLI prints one line on stderr (never the
+key) and `kagura doctor` reports it as a warning; library code prints nothing.
+`kagura setup claude --api-key` writes the entry for `--mcp-url` (or the URL
+you type at the prompt), not the project `.kagura.json`'s `mcp_url`.
 
 ### Diagnostics (`kagura doctor`)
 
