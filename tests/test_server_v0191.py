@@ -153,7 +153,7 @@ def test_cli_indexer_status_shows_pending_events(monkeypatch: pytest.MonkeyPatch
     client._client = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=body))
     )
-    monkeypatch.setattr("kagura_memory.cli._get_resource_client", lambda: client)
+    monkeypatch.setattr("kagura_memory.cli._get_resource_client", lambda **_: client)
 
     result = CliRunner().invoke(main, ["resource", "indexer-status", "-r", "products"])
     assert result.exit_code == 0, result.output

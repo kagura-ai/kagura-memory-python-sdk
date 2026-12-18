@@ -1062,6 +1062,19 @@ which then has no default). `kagura setup claude --profile` leaves the file's
 `mcp_url` alone when the file holds an `api_key`, so that key keeps its own
 URL; remove the key from the file for the CLI to use the profile.
 
+A value you type or pipe in for one command rides on the account
+credential's request: the resource key of `kagura resource ingest`,
+`ingest-batch` and `import` (`-k`), the value of `kagura secret put` and
+`secret rotate`, and the secret `secret grant` decrypts and re-encrypts to the
+recipients the server lists. These commands take `--mcp-url` for the server to
+send it to; the credential the chain resolves goes there too. Without it, when
+the account credential is the `api_key` of a `.kagura.json` in the current
+directory (not your home directory) and that file's `mcp_url` would be the
+server, they stop with exit 1 before sending anything (`put` and `rotate`
+before reading the value), name the file and its URL, and say to pass
+`--mcp-url` with that server's URL. A home-directory file, `KAGURA_API_KEY`, an
+OAuth profile and the default URL are unchanged.
+
 ### Diagnostics (`kagura doctor`)
 
 Run `kagura doctor` when a local setup is not behaving as expected:

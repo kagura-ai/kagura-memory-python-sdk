@@ -43,6 +43,10 @@ kagura secret audit-verify                   # verify the tamper-evident audit c
   Do **not** pass `--reveal` on the user's behalf.
 - **Never put a value on the command line** (`ps`/shell-history leak): always pipe
   it to `put`/`rotate` via stdin or `--from-file`.
+- **`put`, `rotate` and `grant` stop with "... was not sent"** when the server
+  would come from a `.kagura.json` in the current directory. Relay the message;
+  re-run with `--mcp-url` only with a server URL the user gives you, not the
+  one the file names.
 - **Private keys never leave the keychain.** `keygen` prints only the public key +
   fingerprint — relay those, never any `AGE-SECRET-KEY...` material.
 - **revoke ≠ cryptographic invalidation.** A revoked recipient may still hold a

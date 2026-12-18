@@ -20,6 +20,7 @@ from ._auth import (
     _config_label,
     _OAuthAuth,
     _resolve_config_auth,
+    _resolve_typed_secret_auth,
     _StaticAuth,
     _unused_config_url_notice,
 )
@@ -3493,14 +3494,47 @@ def _resolve_cli_auth(config: dict[str, Any]) -> _StaticAuth | _OAuthAuth:
     return auth
 
 
-def _get_resource_client() -> ResourceClient:
+def _get_resource_client(*, mcp_url: str | None = None, typed: str | None = None) -> ResourceClient:
     """Load config and create ResourceClient via the canonical SDK chain.
 
     OAuth-only operators can run all ``kagura resource`` commands except
     ``kagura resource setup``, which currently requires a static api_key
     (see :meth:`ResourceClient.setup_resource`).
+
+    ``typed`` names a value typed for this command that rides on the
+    client's requests (the ``-k`` resource key); ``mcp_url`` is that
+    command's ``--mcp-url``. See :func:`_resolve_typed_secret_cli_auth`.
     """
-    return ResourceClient._from_resolved_auth(_resolve_cli_auth(load_config()))
+    config = load_config()
+    if typed is None:
+        return ResourceClient._from_resolved_auth(_resolve_cli_auth(config))
+    return ResourceClient._from_resolved_auth(
+        _resolve_typed_secret_cli_auth(config, mcp_url, typed)
+    )
+
+
+def _resolve_typed_secret_cli_auth(
+    config: dict[str, Any], mcp_url: str | None, typed: str
+) -> _StaticAuth | _OAuthAuth:
+    """The credential for a command that sends ``typed``, a value typed for it.
+
+    With ``--mcp-url`` the credential the chain resolves goes there. Without
+    it each credential keeps its own URL, and the command stops before
+    sending anything when the server would come from a ``.kagura.json`` in
+    the current directory (see
+    :func:`~kagura_memory._auth._typed_secret_refusal`).
+    """
+    from .exceptions import KaguraAuthError
+
+    try:
+        auth, refusal = _resolve_typed_secret_auth(config, mcp_url, typed)
+    except KaguraAuthError as e:
+        raise click.ClickException(_exc_message(e)) from e
+    if refusal is not None:
+        raise click.ClickException(refusal)
+    if mcp_url is None or not mcp_url.strip():
+        _echo_unused_config_url(config, auth)
+    return auth
 
 
 def _get_kagura_client() -> KaguraClient:
@@ -3524,10 +3558,20 @@ def _get_kagura_client() -> KaguraClient:
 
 def _run_resource_command(
     operation: Callable[[ResourceClient], Awaitable[Any]],
+    *,
+    mcp_url: str | None = None,
+    typed: str | None = None,
 ) -> None:
-    """Execute a ResourceClient operation with standard boilerplate."""
+    """Execute a ResourceClient operation with standard boilerplate.
+
+    ``typed`` / ``mcp_url``: see :func:`_get_resource_client`.
+    """
     try:
-        client = _get_resource_client()
+        client = (
+            _get_resource_client()
+            if typed is None
+            else _get_resource_client(mcp_url=mcp_url, typed=typed)
+        )
 
         async def _run() -> Any:
             async with client:
@@ -3540,6 +3584,11 @@ def _run_resource_command(
         raise
     except Exception as e:
         raise click.ClickException(_cli_error_message(e)) from e
+
+
+# What the typed-value refusal names for ``kagura resource ingest`` /
+# ``ingest-batch`` / ``import`` (see _resolve_typed_secret_cli_auth).
+_RESOURCE_KEY = "the resource key (-k)"
 
 
 @main.group()
@@ -3654,9 +3703,19 @@ def tokens_revoke(token_id):
 @click.option("--version", "-V", type=int, help="Document version (>=1)")
 @click.option("--payload", "-p", help="JSON payload string")
 @click.option("--importance", "-i", type=float, help="Importance 0.0-1.0")
-def ingest(resource_id, api_key, doc_id, op, version, payload, importance):
+@click.option(
+    "--mcp-url",
+    metavar="URL",
+    default=None,
+    help="MCP URL of the server to send the resource key to (default: the credential's own URL)",
+)
+def ingest(resource_id, api_key, doc_id, op, version, payload, importance, mcp_url):
     """
     Ingest a single resource event.
+
+    The -k key goes to your account credential's server. When that server
+    would come from a .kagura.json in the current directory, the command
+    stops before sending: pass --mcp-url with the server's URL.
 
     \b
     Examples:
@@ -3680,18 +3739,28 @@ def ingest(resource_id, api_key, doc_id, op, version, payload, importance):
         result = await client.ingest_event(resource_id, api_key, event)
         return result.model_dump_json(indent=2)
 
-    _run_resource_command(op_fn)
+    _run_resource_command(op_fn, mcp_url=mcp_url, typed=_RESOURCE_KEY)
 
 
 @resource.command(name="ingest-batch")
 @click.option("--resource-id", "-r", required=True, help="Resource ID")
 @click.option("--api-key", "-k", required=True, help="Resource API key (X-Resource-API-Key)")
 @click.option("--file", "-f", type=click.File("r"), required=True, help="JSON events array")
-def ingest_batch(resource_id, api_key, file):
+@click.option(
+    "--mcp-url",
+    metavar="URL",
+    default=None,
+    help="MCP URL of the server to send the resource key to (default: the credential's own URL)",
+)
+def ingest_batch(resource_id, api_key, file, mcp_url):
     """
     Ingest a batch of resource events from a JSON file.
 
     The file should contain a JSON array of event objects.
+
+    The -k key goes to your account credential's server. When that server
+    would come from a .kagura.json in the current directory, the command
+    stops before sending: pass --mcp-url with the server's URL.
 
     \b
     Examples:
@@ -3711,7 +3780,7 @@ def ingest_batch(resource_id, api_key, file):
         result = await client.ingest_events(resource_id, api_key, events)
         return result.model_dump_json(indent=2)
 
-    _run_resource_command(op)
+    _run_resource_command(op, mcp_url=mcp_url, typed=_RESOURCE_KEY)
 
 
 @resource.command(name="stats")
@@ -3917,12 +3986,24 @@ def resource_setup(resource_id, name, summary, description, quota):
         "Use json for AI agents / scripts."
     ),
 )
-def resource_import(resource_id, api_key, input_file, fmt, id_column, version, verbose, progress):
+@click.option(
+    "--mcp-url",
+    metavar="URL",
+    default=None,
+    help="MCP URL of the server to send the resource key to (default: the credential's own URL)",
+)
+def resource_import(
+    resource_id, api_key, input_file, fmt, id_column, version, verbose, progress, mcp_url
+):
     """
     Import data from CSV, JSON, or JSONL file.
 
     Auto-detects format from file extension, or specify --format.
     Each row/object becomes a resource event with op=upsert.
+
+    The -k key goes to your account credential's server. When that server
+    would come from a .kagura.json in the current directory, the command
+    stops before sending: pass --mcp-url with the server's URL.
 
     \b
     Examples:
@@ -4082,7 +4163,7 @@ def resource_import(resource_id, api_key, input_file, fmt, id_column, version, v
             )
         return json.dumps(output, indent=2, ensure_ascii=False)
 
-    _run_resource_command(op)
+    _run_resource_command(op, mcp_url=mcp_url, typed=_RESOURCE_KEY)
 
 
 # =============================================================================

@@ -28,7 +28,7 @@ from typing import TypeVar
 
 import click
 
-from .._auth import _resolve_config_auth, _unused_config_url_notice
+from .._auth import _resolve_config_auth, _resolve_typed_secret_auth, _unused_config_url_notice
 from ..config import load_config
 from ..exceptions import KaguraAuthError, KaguraSecretError, _exc_message
 from . import crypto
@@ -49,18 +49,33 @@ T = TypeVar("T")
 # --------------------------------------------------------------------------
 
 
-def _get_secret_client() -> SecretClient:
+def _get_secret_client(*, mcp_url: str | None = None, typed: str | None = None) -> SecretClient:
     """Construct a SecretClient via the canonical SDK auth chain.
 
     Each credential keeps its own URL; a ``.kagura.json`` mcp_url is used only
     with that file's api_key, and a line on stderr says when it was not.
+
+    ``typed`` names a value typed or piped in for this command that the
+    client sends (``put``'s value, ``rotate``'s new value, the secret
+    ``grant`` re-encrypts), and ``mcp_url`` is that command's ``--mcp-url``:
+    with it the credential goes there; without it the command stops before
+    sending anything when the server would come from a ``.kagura.json`` in
+    the current directory (:func:`kagura_memory._auth._typed_secret_refusal`).
     """
     config = load_config()
+    refusal = None
     try:
-        resolved = _resolve_config_auth(config)
+        if typed is None:
+            resolved = _resolve_config_auth(config)
+        else:
+            resolved, refusal = _resolve_typed_secret_auth(config, mcp_url, typed)
     except KaguraAuthError as e:
         raise click.ClickException(_exc_message(e)) from e
-    if notice := _unused_config_url_notice(config, resolved):
+    if refusal is not None:
+        raise click.ClickException(refusal)
+    if (mcp_url is None or not mcp_url.strip()) and (
+        notice := _unused_config_url_notice(config, resolved)
+    ):
         click.echo(notice, err=True)
     return SecretClient._from_resolved_auth(resolved)
 
@@ -224,6 +239,12 @@ async def _resolve_put_recipients(
 # --------------------------------------------------------------------------
 
 
+# What the typed-value refusal names (see _get_secret_client).
+_PUT_VALUE = "the secret's value"
+_ROTATE_VALUE = "the secret's new value"
+_GRANT_VALUE = "the secret"
+
+
 @click.group()
 def secret() -> None:
     """Zero-knowledge secret store — age recipient encryption, local decrypt."""
@@ -318,14 +339,30 @@ def pubkeys(mine: bool) -> None:
     help="Read the value from a file instead of stdin.",
 )
 @click.option("--profile", default="default", help="Your key profile (default: default).")
-def put(name: str, to_ids: tuple[str, ...], from_file: str | None, profile: str) -> None:
-    """Store a secret. The value is read from stdin or --from-file (never from argv)."""
+@click.option(
+    "--mcp-url",
+    metavar="URL",
+    default=None,
+    help="MCP URL of the server to store the secret on (default: the credential's own URL)",
+)
+def put(
+    name: str, to_ids: tuple[str, ...], from_file: str | None, profile: str, mcp_url: str | None
+) -> None:
+    """Store a secret. The value is read from stdin or --from-file (never from argv).
+
+    It is encrypted to the recipients your account credential's server lists.
+    When that server would come from a .kagura.json in the current directory,
+    the command stops before reading the value: pass --mcp-url with the
+    server's URL.
+    """
+    # Settled before the value is read, so a refusal comes before the prompt.
+    client = _get_secret_client(mcp_url=mcp_url, typed=_PUT_VALUE)
     with _click_errors():  # a --from-file read error must not surface as a traceback
         value = _read_secret_value(from_file)
     km = _make_key_manager(profile)
 
     async def _put() -> tuple[SecretPutResponse, list[PubkeyResponse]]:
-        async with _get_secret_client() as c:
+        async with client as c:
             recipients = await _resolve_put_recipients(c, km, to_ids)
             resp = await c.put_secret_for_recipients(name, value, recipients)
             return resp, recipients
@@ -404,16 +441,26 @@ def list_() -> None:
 @click.argument("name")
 @click.option("--to", "to_id", required=True, help="Pubkey id to grant.")
 @click.option("--profile", default="default", help="Your key profile (default: default).")
-def grant(name: str, to_id: str, profile: str) -> None:
+@click.option(
+    "--mcp-url",
+    metavar="URL",
+    default=None,
+    help="MCP URL of the server to store the secret on (default: the credential's own URL)",
+)
+def grant(name: str, to_id: str, profile: str, mcp_url: str | None) -> None:
     """Grant a recipient access (re-encrypts the secret to the expanded set).
 
     You must be a current recipient — only a recipient can decrypt the value to
-    re-encrypt it for the new set.
+    re-encrypt it for the new set. The value is decrypted here and re-encrypted
+    to the recipients your account credential's server lists; when that server
+    would come from a .kagura.json in the current directory, the command stops
+    before sending: pass --mcp-url with the server's URL.
     """
+    client = _get_secret_client(mcp_url=mcp_url, typed=_GRANT_VALUE)
     km = _make_key_manager(profile)
 
     async def _grant() -> tuple[SecretPutResponse, list[PubkeyResponse]]:
-        async with _get_secret_client() as c:
+        async with client as c:
             # The fetch and the pubkey listing are independent — run concurrently.
             sv, pubkeys_ = await asyncio.gather(c.fetch_secret(name), c.list_pubkeys())
             plaintext = crypto.decrypt(sv.ciphertext, km.get_identity())
@@ -463,13 +510,26 @@ def revoke(name: str, to_id: str) -> None:
     help="Read the new value from a file instead of stdin.",
 )
 @click.option("--profile", default="default", help="Your key profile (default: default).")
-def rotate(name: str, from_file: str | None, profile: str) -> None:
-    """Rotate a secret: encrypt a NEW value to the remaining recipients."""
+@click.option(
+    "--mcp-url",
+    metavar="URL",
+    default=None,
+    help="MCP URL of the server to store the secret on (default: the credential's own URL)",
+)
+def rotate(name: str, from_file: str | None, profile: str, mcp_url: str | None) -> None:
+    """Rotate a secret: encrypt a NEW value to the remaining recipients.
+
+    The recipients are the ones your account credential's server lists. When
+    that server would come from a .kagura.json in the current directory, the
+    command stops before reading the value: pass --mcp-url with the server's
+    URL.
+    """
+    client = _get_secret_client(mcp_url=mcp_url, typed=_ROTATE_VALUE)
     with _click_errors():  # a --from-file read error must not surface as a traceback
         new_value = _read_secret_value(from_file)
 
     async def _rotate() -> tuple[SecretPutResponse, list[PubkeyResponse]]:
-        async with _get_secret_client() as c:
+        async with client as c:
             sv, pubkeys_ = await asyncio.gather(c.fetch_secret(name), c.list_pubkeys())
             snapshot = set(sv.recipients_snapshot)
             recipients = [p for p in pubkeys_ if p.status == "active" and p.fingerprint in snapshot]
