@@ -29,9 +29,9 @@ loaded config through :func:`_config_credential` / :func:`_resolve_config_auth`
 and never forwards the file's ``mcp_url`` with another credential.
 
 This module imports only from ``auth.credentials``, ``config``, and
-``exceptions`` at import time; the one ``_http`` helper the notice text needs
-is imported where it is used. ``_http`` must never import ``_auth``, so the
-dependency stays one-way.
+``exceptions`` (and the dependency-free ``_display``) — never from
+``_http``. The reverse direction (``_http`` importing ``_auth``) must also
+be avoided so the dependency stays one-way.
 """
 
 from __future__ import annotations
@@ -235,7 +235,6 @@ def _unused_config_url_notice(
     resolved: _StaticAuth | _OAuthAuth,
     *,
     config_key_first: bool = False,
-    url_flag: str = "--mcp-url",
 ) -> str | None:
     """One line saying a ``.kagura.json`` ``mcp_url`` was not used, or None.
 
@@ -248,11 +247,13 @@ def _unused_config_url_notice(
     on stderr. ``config_key_first`` (as for :func:`_resolve_config_auth`) adds
     that an ``api_key`` in the same file would be used with it.
 
-    The file may not be the user's own, so its URL is rendered with
-    :func:`~kagura_memory._display.display_url`: a value that is not a plain
-    ``http(s)`` URL is named only as :data:`~kagura_memory._display.NOT_A_PLAIN_URL`
-    and left out of the ``kagura auth login`` command. The comparison with the
-    URL in use reads the raw value.
+    The file may not be the user's own, so its URL appears once, in the
+    description, rendered with :func:`~kagura_memory._display.display_url`
+    (a value that is not a plain ``http(s)`` URL is named only as
+    :data:`~kagura_memory._display.NOT_A_PLAIN_URL`). The remedy names the
+    flag or variable and says which value goes there, never the file's value
+    itself: a command the user copies holds nothing the file supplied. The
+    comparison with the URL in use reads the raw value.
     """
     path = getattr(config, "path", None)
     file_url = config.get("mcp_url")
@@ -263,31 +264,22 @@ def _unused_config_url_notice(
     if used and file_url.rstrip("/") == used.rstrip("/"):
         return None
     if isinstance(resolved, _OAuthAuth):
-        from ._http import base_url_from_mcp  # local: _http must not import _auth either
-
         who = "the OAuth profile's token"
-        # Shown as a command to paste only with a server shown whole and a
-        # plain profile name.
-        server = display_url(base_url_from_mcp(file_url), whole=True)
+        # The profile name comes from the user's own credentials file; it is
+        # shown after --profile only when it is a plain name.
         profile = display_name(resolved.profile) if resolved.profile else None
-        login = "kagura auth login"
-        if server:
-            login += f" --server {server}"
+        login = "run kagura auth login --server with that server's base URL"
         if profile:
-            login += f" --profile {profile}"
+            login += f" and --profile {profile}"
         elif resolved.profile:
-            login += ", with --profile naming this profile"
-        if not server:
-            login += (
-                f"{',' if resolved.profile else ''} with --server set to that server's base URL"
-            )
+            login += ", and --profile naming this profile"
         fix = f"log the profile in there ({login})"
     elif resolved.source == "env":
         who = "KAGURA_API_KEY"
-        fix = "set KAGURA_MCP_URL to it"
+        fix = "set KAGURA_MCP_URL to that server's URL"
     elif resolved.source == "explicit" and not config_key_first:
         who = "the api_key given here"
-        fix = f"pass {url_flag}"
+        fix = "pass --mcp-url with that server's URL"
     else:
         # The file's own api_key goes with its own mcp_url.
         return None

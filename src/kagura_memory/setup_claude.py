@@ -232,7 +232,9 @@ def _connection_error(
     """Setup's error for a failed request, with the hint for its credential.
 
     ``profile`` set: the OAuth profile's (sign in again); otherwise the API
-    key's. ``server`` is the URL the message names.
+    key's. ``server`` is the URL the message names, rendered by
+    :func:`~kagura_memory._display.display_url`: it may be the project
+    ``.kagura.json``'s mcp_url (with that file's api_key).
     """
     if isinstance(e, KaguraAuthError):
         hint = (
@@ -242,7 +244,8 @@ def _connection_error(
         )
         return click.ClickException(f"Authentication failed: {_exc_message(e)}\n  {hint}")
     hint = "" if profile is not None else "\n  Is the server running? Try: docker compose up -d"
-    return click.ClickException(f"Cannot connect to {server}: {_exc_message(e)}{hint}")
+    shown = (display_url(server) or NOT_A_PLAIN_URL) if server else "the server"
+    return click.ClickException(f"Cannot connect to {shown}: {_exc_message(e)}{hint}")
 
 
 @contextmanager

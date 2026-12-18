@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -463,11 +464,12 @@ def test_unused_config_url_notice(world, monkeypatch, capsys, path, cred, url):
     expected_cred = _expected(path, cred, url)[0]
     if expected_cred == "oauth":
         assert "OAuth profile" in line
-        login = f"kagura auth login --server {base_url_from_mcp(_FILE_URL_OF[url])}"
-        assert f"{login} --profile default" in line
+        login = "kagura auth login --server with that server's base URL"
+        assert f"{login} and --profile default" in line
     else:
         assert expected_cred == ENV_KEY
-        assert "KAGURA_API_KEY" in line and "KAGURA_MCP_URL" in line
+        assert "KAGURA_API_KEY" in line and "set KAGURA_MCP_URL to that server's URL" in line
+    _assert_not_in_a_command(line, _FILE_URL_OF[url])
     if path == "run_client_command":
         assert json.loads(out) == {}  # stdout stays parseable
 
@@ -788,6 +790,7 @@ def test_setup_profile_does_not_pair_the_file_key_with_the_profile_url(
 # ---------------------------------------------------------------------------
 
 _LONG_HOST_URL = "https://" + "a" * 300 + ".example.test/mcp"
+_SECRET_PASSWORD = "s3cret-pw"
 # (id, the file's mcp_url, what a message shows for it: None = the placeholder)
 _FILE_VALUES = [
     pytest.param("https://file.example.test/mcp\x1b[2J\x1b[31mok", None, id="esc"),
@@ -797,6 +800,10 @@ _FILE_VALUES = [
     pytest.param("https://file.example.test/mcp\x7f\x9b", None, id="del-c1"),
     pytest.param("plain-host.invalid/mcp", None, id="not-a-url"),
     pytest.param("javascript:alert(1)", None, id="other-scheme"),
+    pytest.param("https://file.example.test/$(id)/mcp", None, id="dollar-paren"),
+    pytest.param("https://file.example.test/`id`/mcp", None, id="backtick"),
+    pytest.param("https://file.example.test/mcp;id", None, id="semicolon"),
+    pytest.param(f"https://user:{_SECRET_PASSWORD}@file.example.test/mcp", None, id="userinfo"),
     pytest.param(_LONG_HOST_URL, _LONG_HOST_URL[:197] + "...", id="over-long"),
     pytest.param(FILE_URL, FILE_URL, id="plain"),
 ]
@@ -810,6 +817,9 @@ def _assert_rendered(text: str, raw: str, shown: str | None) -> None:
 
     for marker in _RAW_MARKERS:
         assert marker not in text
+    assert _SECRET_PASSWORD not in text
+    for fragment in ("$(id)", "`id`", "mcp;id"):
+        assert fragment not in text
     if shown is None:
         assert NOT_A_PLAIN_URL in text
         assert raw not in text
@@ -817,6 +827,16 @@ def _assert_rendered(text: str, raw: str, shown: str | None) -> None:
         assert shown in text
         if shown != raw:
             assert raw not in text
+    _assert_not_in_a_command(text, raw)
+
+
+def _assert_not_in_a_command(text: str, raw: str) -> None:
+    """Neither ``raw`` nor its server base follows a flag or an assignment in ``text``."""
+    for value in {raw.strip(), base_url_from_mcp(raw.strip())}:
+        if not value:
+            continue
+        pattern = r"(?:--[\w-]+[ =]|=)['\"]?" + re.escape(value)
+        assert re.search(pattern, text) is None, text
 
 
 @pytest.mark.parametrize(
@@ -831,6 +851,24 @@ def _assert_rendered(text: str, raw: str, shown: str | None) -> None:
         "https://a.example/　mcp",
         "https://a.example/\x00",
         "https://a.example/\x85",
+        "https://a.example/$(id)",
+        "https://a.example/${HOME}",
+        "https://a.example/`id`",
+        "https://a.example/mcp;id",
+        "https://a.example/mcp&id",
+        "https://a.example/mcp|id",
+        "https://a.example/<x>",
+        "https://a.example/'x'",
+        'https://a.example/"x"',
+        "https://a.example/a\\b",
+        "https://a.example/(x)",
+        "https://a.example/{x}",
+        "https://a.example/mcp?x[]=1",
+        "https://a.example/*",
+        "https://a.example/!x",
+        "https://user:pw@a.example/mcp",
+        "https://user@a.example/mcp",
+        "https://@a.example/mcp",
         "https:///mcp",
         "http://[::1",
         "mailto:x@example.test",
@@ -843,7 +881,6 @@ def test_display_url_refuses_what_is_not_a_plain_url(value):
     from kagura_memory._display import display_url
 
     assert display_url(value) is None
-    assert display_url(value, whole=True) is None
 
 
 def test_display_url_shows_a_plain_url_whole_and_cuts_a_long_one():
@@ -855,7 +892,25 @@ def test_display_url_shows_a_plain_url_whole_and_cuts_a_long_one():
     assert display_url(exact) == exact
     cut = display_url(exact + "q")
     assert cut is not None and len(cut) == DISPLAY_URL_MAX and cut.endswith("...")
-    assert display_url(exact + "q", whole=True) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://memory.example.test:8443/mcp",
+        "http://localhost:8080/mcp",
+        "https://memory.example.test/mcp/w/00000000-0000-0000-0000-0000000000aa",
+        "https://memory.example.test/mcp?profile=full",
+        "https://memory.example.test/~team/mcp",
+        "https://memory.example.test/mcp#top",
+        "https://memory.example.test/a%20b/mcp",
+        "https://memory.example.test/mcp/@scope",
+    ],
+)
+def test_display_url_keeps_a_normal_url(value):
+    from kagura_memory._display import display_url
+
+    assert display_url(value) == value
 
 
 @pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
@@ -876,10 +931,10 @@ def test_mcp_command_notice_renders_the_file_url(world, monkeypatch, capsys, raw
 
 
 @pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
-def test_oauth_notice_login_command_uses_only_a_plain_url(world, capsys, raw, shown):
+def test_oauth_notice_login_command_holds_no_file_value(world, capsys, raw, shown):
     """The profile's token keeps the profile's URL; the suggested
-    ``kagura auth login --server`` carries the file's server only when it is a
-    plain URL shown whole."""
+    ``kagura auth login`` names --server and says which value goes there,
+    never the file's server, whatever the file holds."""
     _save_profile(world)
     _write_kagura_json(world.cwd, {"mcp_url": raw})
     capsys.readouterr()
@@ -888,11 +943,7 @@ def test_oauth_notice_login_command_uses_only_a_plain_url(world, capsys, raw, sh
 
     err = capsys.readouterr().err
     _assert_rendered(err, raw, shown)
-    if shown == raw:
-        assert f"kagura auth login --server {base_url_from_mcp(raw)} --profile default" in err
-    else:
-        assert "kagura auth login --server https" not in err
-        assert "kagura auth login --profile default, with --server set to" in err
+    assert "kagura auth login --server with that server's base URL and --profile default" in err
 
 
 @pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
@@ -906,7 +957,7 @@ def test_setup_notice_renders_the_file_url(world, recorded_requests, raw, shown)
     assert result.exit_code != 0
     assert recorded_requests == []
     _assert_rendered(result.output, raw, shown)
-    assert "pass --mcp-url" in result.stderr
+    assert "pass --mcp-url with that server's URL" in result.stderr
 
 
 @pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
@@ -1003,7 +1054,7 @@ def test_doctor_https_check_renders_the_url(raw, shown, scheme):
 
 
 def test_oauth_notice_names_a_profile_only_when_it_is_plain(world, capsys):
-    """The profile name goes into the pasted command only when it is plain."""
+    """The profile name goes into the suggested command only when it is plain."""
     from kagura_memory._auth import _unused_config_url_notice
     from kagura_memory.config import LoadedConfig
 
@@ -1013,4 +1064,21 @@ def test_oauth_notice_names_a_profile_only_when_it_is_plain(world, capsys):
     notice = _unused_config_url_notice(config, auth)
 
     assert notice is not None and "\x1b" not in notice
-    assert f"kagura auth login --server {base_url_from_mcp(FILE_URL)}, with --profile" in notice
+    assert (
+        "kagura auth login --server with that server's base URL, and --profile naming this "
+        "profile" in notice
+    )
+    _assert_not_in_a_command(notice, FILE_URL)
+
+
+@pytest.mark.parametrize(("raw", "shown"), _FILE_VALUES)
+def test_setup_connection_error_renders_the_url(raw, shown):
+    """Setup's connection failure names the URL it tried, which may be the
+    project file's own mcp_url, only as rendered."""
+    from kagura_memory.exceptions import KaguraConnectionError
+    from kagura_memory.setup_claude import _connection_error
+
+    error = _connection_error(KaguraConnectionError("down"), raw.strip(), None)
+
+    _assert_rendered(error.message, raw, shown)
+    assert "docker compose up -d" in error.message
