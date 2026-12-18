@@ -231,9 +231,9 @@ async def test_forget_ids_reply_with_an_unreadable_mismatch_still_reads(bad):
 
 
 def test_forget_context_mismatch_is_exported():
-    import kagura_memory
+    from kagura_memory import __all__ as exported
 
-    assert "ForgetContextMismatch" in kagura_memory.__all__
+    assert "ForgetContextMismatch" in exported
     assert models.ForgetContextMismatch is ForgetContextMismatch
 
 
