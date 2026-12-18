@@ -264,7 +264,7 @@ def test_mcp_destination(world, monkeypatch, capsys, path, cred, url):
 @pytest.mark.parametrize("path", list(_REST_PATHS))
 def test_rest_destination(world, monkeypatch, capsys, path, cred, url):
     _arrange(world, monkeypatch, cred, url)
-    _forwarding, (expected_cred, expected_url) = _CELLS[(cred, url)]
+    expected_cred, expected_url = _CELLS[(cred, url)][1]
     assert _REST_PATHS[path]() == (base_url_from_mcp(expected_url), expected_cred)
 
 
