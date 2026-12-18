@@ -357,6 +357,40 @@ def _typed_secret_refusal(
     )
 
 
+def _typed_value_account_note(
+    config: Mapping[str, Any], resolved: _StaticAuth | _OAuthAuth
+) -> str | None:
+    """One line saying a current-directory file's api_key is the account, or None.
+
+    For the CLI commands that send a value typed or piped in for the call (see
+    :func:`_typed_secret_refusal`), once the command is not refused: when the
+    credential ``resolved`` is the ``api_key`` of a ``.kagura.json`` in the
+    current directory (:func:`_is_current_directory_config`), whichever server
+    it goes to, the line names that file and says the value goes to its
+    account. A project folder with its own key is a normal setup, so this is
+    said, not refused. None for ``~/.kagura.json``, ``KAGURA_API_KEY``, an OAuth
+    profile, an explicit key and a mapping that did not come from
+    :func:`load_config`.
+
+    These commands rank the file's key below ``KAGURA_API_KEY`` and the OAuth
+    profile, so it is the account only when neither resolves; running from a
+    directory without a ``.kagura.json`` ``api_key`` always picks another
+    credential, and that is the remedy given. The line holds the file's label
+    only: nothing read from inside the file, and not the key or its length.
+    """
+    if not isinstance(resolved, _StaticAuth) or resolved.source != "config":
+        return None
+    if not _is_current_directory_config(config):
+        return None
+    path = getattr(config, "path", None)
+    label = _config_label(path) if isinstance(path, Path) else ".kagura.json"
+    return (
+        f"Note: this command runs under the api_key in {label} (current directory); "
+        "the value you give goes to that account. To use another account, run it "
+        "from a directory without a .kagura.json api_key."
+    )
+
+
 def _resolve_typed_secret_auth(
     config: Mapping[str, Any], mcp_url: str | None, secret: str
 ) -> tuple[_StaticAuth | _OAuthAuth, str | None]:

@@ -28,7 +28,12 @@ from typing import TypeVar
 
 import click
 
-from .._auth import _resolve_config_auth, _resolve_typed_secret_auth, _unused_config_url_notice
+from .._auth import (
+    _resolve_config_auth,
+    _resolve_typed_secret_auth,
+    _typed_value_account_note,
+    _unused_config_url_notice,
+)
 from ..config import load_config
 from ..exceptions import KaguraAuthError, KaguraSecretError, _exc_message
 from . import crypto
@@ -61,6 +66,8 @@ def _get_secret_client(*, mcp_url: str | None = None, typed: str | None = None) 
     with it the credential goes there; without it the command stops before
     sending anything when the server would come from a ``.kagura.json`` in
     the current directory (:func:`kagura_memory._auth._typed_secret_refusal`).
+    When it is not stopped and the account is that file's api_key, one line on
+    stderr says so (:func:`kagura_memory._auth._typed_value_account_note`).
     """
     config = load_config()
     refusal = None
@@ -73,6 +80,8 @@ def _get_secret_client(*, mcp_url: str | None = None, typed: str | None = None) 
         raise click.ClickException(_exc_message(e)) from e
     if refusal is not None:
         raise click.ClickException(refusal)
+    if typed is not None and (note := _typed_value_account_note(config, resolved)):
+        click.echo(note, err=True)
     if (mcp_url is None or not mcp_url.strip()) and (
         notice := _unused_config_url_notice(config, resolved)
     ):

@@ -1433,3 +1433,264 @@ def test_typed_value_from_a_link_to_the_home_directory_is_unchanged(
     assert typed_requests, result.output
     for request in typed_requests:
         assert str(request.url).startswith(base_url_from_mcp(HOME_FILE_URL) + "/")
+
+
+# ---------------------------------------------------------------------------
+# Which file's api_key a typed-value command runs under
+# ---------------------------------------------------------------------------
+#
+# The same six commands, run from a project folder whose own .kagura.json holds
+# the account's api_key (no mcp_url, the default one, or --mcp-url naming the
+# server), send the typed value under that key. That is a normal setup, so it is
+# not refused; one line on stderr, before anything is sent or read, says which
+# file's api_key is the account. These commands rank the file's key last
+# (KAGURA_API_KEY > OAuth profile > .kagura.json), so the line is printed only
+# when neither of those resolves.
+
+ACCOUNT_NOTE = (
+    "Note: this command runs under the api_key in ./.kagura.json (current directory); "
+    "the value you give goes to that account. To use another account, run it from a "
+    "directory without a .kagura.json api_key."
+)
+_REQUEST_MARK = "<<request sent>>"
+_VALUE_MARK = "<<value read>>"
+
+# Where the .kagura.json holding the cell's api_key / mcp_url lives: the current
+# directory, the home directory (run from elsewhere), or the home directory run
+# from home (so ./.kagura.json is ~/.kagura.json).
+_NOTE_LOCATIONS = ("cwd", "home", "cwd_is_home")
+# The file's mcp_url: none, the default (with and without a trailing slash), or
+# another server.
+_NOTE_FILE_URLS = ("none", "default", "default_slash", "other")
+_NOTE_FILE_URL_VALUE = {
+    "none": None,
+    "default": DEFAULT_URL,
+    "default_slash": DEFAULT_URL + "/",
+    "other": FILE_URL,
+}
+
+
+@pytest.fixture
+def marked_requests(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    """Like ``typed_requests``, and each request writes a mark on stderr, so a
+    test can tell what was printed before the first one. None leaves."""
+    import sys
+
+    seen: list[httpx.Request] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await request.aread()
+        if not seen:
+            sys.stderr.write(_REQUEST_MARK + "\n")
+        seen.append(request)
+        return httpx.Response(401, json={"error": "recorded, not sent"}, request=request)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected sync request to {request.url}")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
+    return seen
+
+
+def _arrange_note_cell(
+    world: World, monkeypatch: pytest.MonkeyPatch, cred: str, location: str, file_url: str
+) -> None:
+    """One credential source x file location x file mcp_url cell."""
+    if not cred.endswith("_only"):
+        _save_profile(world)
+    if cred in ("env_key", "env_key_blank_file_key", "file_key_and_env_key_only"):
+        monkeypatch.setenv("KAGURA_API_KEY", ENV_KEY)
+    data: dict[str, Any] = {}
+    if cred == "env_key_blank_file_key":
+        data["api_key"] = "   "
+    elif cred in ("file_key", "file_key_only", "file_key_and_env_key_only"):
+        data["api_key"] = FILE_KEY
+    if (url := _NOTE_FILE_URL_VALUE[file_url]) is not None:
+        data["mcp_url"] = url
+    if data:
+        _write_kagura_json(world.cwd if location == "cwd" else world.home, data)
+    if location == "cwd_is_home":
+        monkeypatch.chdir(world.home)
+
+
+def _note_account(cred: str) -> str:
+    """The credential these commands resolve: KAGURA_API_KEY > profile > file key."""
+    if cred in ("env_key", "env_key_blank_file_key", "file_key_and_env_key_only"):
+        return ENV_KEY
+    if cred in ("oauth", "file_key"):
+        return "oauth"
+    assert cred == "file_key_only"
+    return FILE_KEY
+
+
+def _assert_no_key_in(result: Any) -> None:
+    out = result.output
+    for value in (FILE_KEY, ENV_KEY, PROFILE_TOKEN, TYPED_RESOURCE_KEY, TYPED_SECRET):
+        assert value not in out, value
+    assert "file-key" not in out and "kagura_" not in out
+
+
+@pytest.mark.parametrize("with_mcp_url", [False, True], ids=["no-mcp-url", "mcp-url"])
+@pytest.mark.parametrize("file_url", _NOTE_FILE_URLS)
+@pytest.mark.parametrize("location", _NOTE_LOCATIONS)
+@pytest.mark.parametrize("cred", _CREDS)
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_account_note(
+    world, monkeypatch, marked_requests, tmp_path, command, cred, location, file_url, with_mcp_url
+):
+    """The note is on stderr exactly once, before the first request, when the
+    account is the api_key of a current-directory .kagura.json and the command
+    is not refused; never otherwise. stdout and the requests do not change."""
+    _arrange_note_cell(world, monkeypatch, cred, location, file_url)
+    account = _note_account(cred)
+    extra = ("--mcp-url", EXPLICIT_URL) if with_mcp_url else ()
+
+    result = _invoke_typed(monkeypatch, command, tmp_path, *extra)
+
+    from_here = location == "cwd" and account == FILE_KEY
+    if from_here and file_url == "other" and not with_mcp_url:
+        _assert_refusal(result, command, FILE_URL, marked_requests)
+        assert ACCOUNT_NOTE not in result.output
+        assert "runs under the api_key" not in result.output
+        return
+
+    assert "was not sent" not in result.output
+    assert marked_requests, result.output
+    for request in marked_requests:
+        assert request.headers["authorization"] == _bearer(account)
+    assert ACCOUNT_NOTE not in result.stdout
+    if from_here:
+        assert result.stderr.count(ACCOUNT_NOTE) == 1, result.stderr
+        assert result.stderr.count("runs under the api_key") == 1
+        assert result.stderr.index(ACCOUNT_NOTE) < result.stderr.index(_REQUEST_MARK)
+        # The note is a line of its own.
+        assert ACCOUNT_NOTE + "\n" in result.stderr
+    else:
+        assert "runs under the api_key" not in result.output
+    _assert_no_key_in(result)
+
+
+@pytest.mark.parametrize("with_mcp_url", [False, True], ids=["no-mcp-url", "mcp-url"])
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_account_note_leaves_stdout_unchanged(
+    world, monkeypatch, marked_requests, tmp_path, command, with_mcp_url
+):
+    """stdout is byte-identical with and without the note."""
+    pytest.importorskip("kagura_memory.secrets.cli")
+    _arrange_note_cell(world, monkeypatch, "file_key_only", "cwd", "none")
+    extra = ("--mcp-url", EXPLICIT_URL) if with_mcp_url else ()
+
+    with_note = _invoke_typed(monkeypatch, command, tmp_path, *extra)
+    first = list(marked_requests)
+    marked_requests.clear()
+    for where in ("kagura_memory.cli", "kagura_memory.secrets.cli"):
+        monkeypatch.setattr(f"{where}._typed_value_account_note", lambda *a, **k: None)
+    without = _invoke_typed(monkeypatch, command, tmp_path, *extra)
+
+    assert ACCOUNT_NOTE in with_note.stderr
+    assert ACCOUNT_NOTE not in without.output
+    assert with_note.stdout_bytes == without.stdout_bytes
+    assert with_note.exit_code == without.exit_code
+    assert [str(r.url) for r in first] == [str(r.url) for r in marked_requests]
+    assert with_note.stderr.replace(ACCOUNT_NOTE + "\n", "", 1) == without.stderr
+
+
+@pytest.mark.parametrize("command", ["secret put", "secret rotate"])
+def test_typed_value_account_note_comes_before_the_value_is_read(
+    world, monkeypatch, marked_requests, tmp_path, command
+):
+    """put and rotate print the note before they read (or prompt for) the value."""
+    import sys
+
+    secrets_cli = pytest.importorskip("kagura_memory.secrets.cli")
+    _arrange_note_cell(world, monkeypatch, "file_key_only", "cwd", "default")
+
+    def read(_from_file: Any) -> bytes:
+        sys.stderr.write(_VALUE_MARK + "\n")
+        return TYPED_SECRET.encode()
+
+    monkeypatch.setattr(secrets_cli, "_read_secret_value", read)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    assert result.stderr.count(ACCOUNT_NOTE) == 1, result.stderr
+    assert result.stderr.index(ACCOUNT_NOTE) < result.stderr.index(_VALUE_MARK)
+    assert result.stderr.index(_VALUE_MARK) < result.stderr.index(_REQUEST_MARK)
+
+
+@pytest.mark.parametrize("layout", ["sub", "outside"])
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_account_note_through_a_linked_kagura_json(
+    world, monkeypatch, marked_requests, tmp_path, command, layout
+):
+    """A ./.kagura.json that links elsewhere counts as the current directory's,
+    as for the refusal; the note names ./.kagura.json, not the link's target."""
+    _link_kagura_json(world, tmp_path, layout)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path, "--mcp-url", EXPLICIT_URL)
+
+    assert result.stderr.count(ACCOUNT_NOTE) == 1, result.stderr
+    assert "k.json" not in result.output
+    _assert_no_key_in(result)
+
+
+@pytest.mark.parametrize("command", _TYPED_COMMANDS)
+def test_typed_value_account_note_not_from_a_link_to_home(
+    world, monkeypatch, marked_requests, tmp_path, command
+):
+    """A ./.kagura.json reached through a link to home is ~/.kagura.json."""
+    _link_kagura_json(world, tmp_path, "home")
+    # The home file holds the key and the default URL, so nothing is refused.
+    (world.home / ".kagura.json").write_text(json.dumps({"api_key": FILE_KEY}), encoding="utf-8")
+    link = tmp_path / "home-link"
+    link.symlink_to(world.home, target_is_directory=True)
+    monkeypatch.chdir(link)
+
+    result = _invoke_typed(monkeypatch, command, tmp_path)
+
+    assert marked_requests, result.output
+    assert "runs under the api_key" not in result.output
+
+
+def test_typed_value_account_note_is_not_printed_by_other_commands(
+    world, monkeypatch, marked_requests, tmp_path
+):
+    """Commands that send no typed value say nothing about the file's key."""
+    secrets_cli = pytest.importorskip("kagura_memory.secrets.cli")
+    _arrange_note_cell(world, monkeypatch, "file_key_only", "cwd", "none")
+    monkeypatch.setattr(secrets_cli, "_make_key_manager", lambda profile="default": object())
+    runner = CliRunner()
+
+    for argv in (
+        ["resource", "tokens", "list"],
+        ["resource", "stats", "-r", "products"],
+        ["secret", "list"],
+        ["secret", "pubkeys"],
+        ["secret", "revoke", "db", "--to", "pubkey-1"],
+    ):
+        result = runner.invoke(cli.main, argv)
+        assert marked_requests, (argv, result.output)
+        assert "runs under the api_key" not in result.output, argv
+        marked_requests.clear()
+
+
+def test_typed_value_account_note_helper(world):
+    """Library-side: only a loaded current-directory file's own key, never the
+    key itself or its length."""
+    from kagura_memory._auth import _StaticAuth, _typed_value_account_note
+    from kagura_memory.config import LoadedConfig
+
+    file_auth = _StaticAuth(api_key=FILE_KEY, mcp_url=DEFAULT_URL, source="config")
+    here = LoadedConfig({"api_key": FILE_KEY}, path=world.cwd / ".kagura.json")
+    home = LoadedConfig({"api_key": FILE_KEY}, path=world.home / ".kagura.json")
+
+    assert _typed_value_account_note(here, file_auth) == ACCOUNT_NOTE
+    assert _typed_value_account_note(dict(here), file_auth) is None
+    assert _typed_value_account_note(home, file_auth) is None
+    for source in ("env", "explicit"):
+        other = _StaticAuth(api_key=ENV_KEY, mcp_url=DEFAULT_URL, source=source)  # type: ignore[arg-type]
+        assert _typed_value_account_note(here, other) is None
+    oauth = _OAuthAuth(oauth=None, mcp_url=PROFILE_URL, workspace_id=None, profile="default")  # type: ignore[arg-type]
+    assert _typed_value_account_note(here, oauth) is None
+    assert str(len(FILE_KEY)) not in ACCOUNT_NOTE

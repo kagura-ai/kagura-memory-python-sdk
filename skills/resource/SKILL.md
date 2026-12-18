@@ -34,6 +34,11 @@ kagura resource tokens list|create|update|revoke
   not sent" when the server would come from a `.kagura.json` in the current
   directory. Relay the message; re-run with `--mcp-url` only with a server URL
   the user gives you, not the one the file names.
+- When they run under the `api_key` of a `.kagura.json` in the current
+  directory, they print "Note: this command runs under the api_key in
+  ./.kagura.json ..." on stderr. Tell the user which account the key went to;
+  if they meant another one, run from a directory without that file, or with
+  `KAGURA_API_KEY` set or a `kagura auth login` profile, which rank first.
 - `setup` names the new context after the resource id unless `--name` is
   given (lowercase letters, digits, hyphens and underscores; max 100
   characters). Pass `--name` when the id is longer than that, or when the
