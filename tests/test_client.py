@@ -3850,6 +3850,7 @@ async def test_get_server_info_exposes_v0141_features_and_search_defaults():
         "user_fact_mark": False,
         "store_turns": False,
         "content_chunks": False,
+        "sleep_experimental_jobs": False,  # memory-cloud v0.212.0, #3245
     }
     assert set(ServerFeatures.model_fields) == {*typed, *newer}
     assert result.features.model_extra == {"llm_selector_require_plan": False}

@@ -125,7 +125,7 @@ def test_models_and_aliases_are_exported():
         assert name in kagura_memory.__all__
 
 
-def test_known_value_aliases_document_the_v0155_sets():
+def test_known_value_aliases_document_the_v0213_sets():
     assert get_args(OperationHistoryTargetType) == (
         "memory",
         "context",
@@ -133,6 +133,7 @@ def test_known_value_aliases_document_the_v0155_sets():
         "credential",
         "integration",
         "sleep",
+        "workspace",
     )
     assert get_args(OperationHistoryOutcome) == ("success", "failure", "denied")
 

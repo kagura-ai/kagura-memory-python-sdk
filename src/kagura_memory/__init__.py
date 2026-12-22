@@ -151,6 +151,8 @@ from .models import (
     SessionRollbackResult,
     SessionRollbackSummary,
     SleepAction,
+    SleepQuestion,
+    SleepQuestions,
     SleepReport,
     SleepReportDetail,
     SleepReportSource,
@@ -164,6 +166,7 @@ from .models import (
     UsageQuota,
     UsageQuotaLimitOnly,
     UserFactMark,
+    UserFactsLaneStats,
     WorkspaceInfo,
     WorkspaceInvitation,
     WorkspaceMember,
@@ -319,6 +322,8 @@ __all__ = [
     "PlanHeadroomNotice",
     "ServiceNotice",
     "ServiceNotices",
+    "SleepQuestion",
+    "SleepQuestions",
     # Tool guardrails (#253, server v0.74.0+)
     "ToolTrigger",
     "GuardrailItem",
@@ -328,6 +333,7 @@ __all__ = [
     "GuardrailDigestTarget",
     "ContextGuardrails",
     "ContextGuardrailItem",
+    "UserFactsLaneStats",
     # File ingestion (Issue #80)
     "FileIngestor",
     "IngestResult",

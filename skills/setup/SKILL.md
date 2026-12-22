@@ -41,8 +41,8 @@ Options (all optional; the defaults write the same files as before):
   v0.129.0+) and `--context <context-uuid>` (server v0.114.0+) — put
   `?guardrails=` / `?profile=` / `?add_tools=` / `?context=` on the upstream MCP
   URL (as `kagura-mcp` args for `--profile`). Since memory-cloud v0.93.0 a bare
-  URL lists the `core` profile (22 tools on v0.210.0); `--tool-profile full`
-  lists every tool (74) and `--add-tools` lists more on top, e.g. `explore` for
+  URL lists the `core` profile (22 tools on v0.214.0); `--tool-profile full`
+  lists every tool (75) and `--add-tools` lists more on top, e.g. `explore` for
   `recall`'s explore hints. A profile is a view, not a permission: unlisted tools
   still answer `tools/call`, except `describe_tools` / `guide` on the google
   views (`unknown_tool`). `--context` sets the default context for tools
@@ -53,7 +53,7 @@ Options (all optional; the defaults write the same files as before):
   again. A blank `--tool-profile` or one starting with `-` is refused (exit 2).
 - `--notices off` (server v0.161.0+) — puts `?notices=off` on the upstream URL
   (`kagura-mcp --notices off` for `--profile`), so `bootstrap` replies carry no
-  service notices. Each notice is delivered once per person: add it only for a
+  service notices and, from v0.213.0, none of Sleep's questions. Each notice is delivered once per person: add it only for a
   headless connection no person reads (a scheduled job, CI), never by default or
   for an interactive session. `off` is the only value (anything else exits 2).
 - `--context-id <id|name>` — the context for the project's hooks and

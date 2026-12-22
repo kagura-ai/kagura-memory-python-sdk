@@ -620,6 +620,15 @@ _FULL_SUMMARY = {
     "supersede_links_reversed": 2,
     "supersede_links_kept": 1,
     "supersede_candidates_restored": 1,
+    # memory-cloud v0.213.0 (#3245): the experimental Sleep jobs.
+    "lane_picks_reversed": 2,
+    "lane_picks_kept": 1,
+    "lane_evictions_kept": 3,
+    "lane_questions_withdrawn": 4,
+    "lane_questions_kept": 5,
+    "lane_answers_kept": 6,
+    "bundles_reverted": 7,
+    "bundles_kept": 8,
     "errors": [_UNREVERSIBLE, "Action 42 (merge): db error"],
 }
 

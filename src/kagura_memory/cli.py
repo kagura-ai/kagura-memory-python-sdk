@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 import click
+from pydantic import BaseModel
 
 from ._auth import (
     _DEFAULT_MCP_URL,
@@ -70,6 +71,7 @@ from .models import (
     _RECALL_FULL_MAX,
     _RECALL_MIN_CHARS,
     BootstrapFormat,
+    BootstrapResponse,
     DedupeMode,
     FileObject,
     GuardrailDigest,
@@ -79,6 +81,9 @@ from .models import (
     RecallOrder,
     RecallVerbosity,
     ResourceEventRequest,
+    RollbackSummary,
+    SearchConfig,
+    SleepReportDetail,
     UserFactMark,
     _validate_hybrid_weights,
 )
@@ -470,6 +475,43 @@ def _run_client_command(
         raise click.ClickException(_cli_error_message(e)) from e
 
 
+# Reply fields the CLI prints only when the server sent them: they belong to
+# optional or experimental server features, so an unset one is not printed as
+# null / 0 (memory-cloud#3245).
+_PRINTED_WHEN_SENT: dict[type[BaseModel], tuple[str, ...]] = {
+    BootstrapResponse: ("questions",),
+    SearchConfig: ("user_facts_lane_rows", "user_facts_lane_chars", "sleep_jobs"),
+    SleepReportDetail: ("withheld",),
+    RollbackSummary: (
+        "lane_picks_reversed",
+        "lane_picks_kept",
+        "lane_evictions_kept",
+        "lane_questions_withdrawn",
+        "lane_questions_kept",
+        "lane_answers_kept",
+        "bundles_reverted",
+        "bundles_kept",
+    ),
+}
+
+
+def _without_unsent(reply: BaseModel, dumped: dict[str, Any]) -> dict[str, Any]:
+    """``dumped`` (``reply.model_dump``) less the ``_PRINTED_WHEN_SENT`` fields not sent.
+
+    A field that reads ``None`` because the SDK cannot read what the server
+    sent is left out too; an unreadable ``RollbackSummary`` counter reads, and
+    prints, 0. Nested models are covered; lists are not (none holds one).
+    """
+    for name in _PRINTED_WHEN_SENT.get(type(reply), ()):
+        if name not in reply.model_fields_set or getattr(reply, name) is None:
+            dumped.pop(name, None)
+    for name in type(reply).model_fields:
+        value = getattr(reply, name)
+        if isinstance(value, BaseModel) and isinstance(dumped.get(name), dict):
+            _without_unsent(value, dumped[name])
+    return dumped
+
+
 def _force_utf8_io() -> None:
     """Pin stdout/stderr to UTF-8 so non-ASCII output cannot crash the CLI.
 
@@ -839,6 +881,11 @@ def recall(
     error. When the context's user facts lane ran, the reply's user_facts
     (rows apart from the results) are also listed on stderr after the JSON.
 
+    A row's origin says whose record it is when it is not your own manual
+    write (connector, turns, agent, member, unknown or sleep; server
+    v0.214.0+). It is absent on your own, and on every row from an older
+    server.
+
     --verbosity minimal and a --max-chars below 10000 need memory-cloud
     0.202.0+; --verbosity full needs --max-chars of at least 10000. Without
     --verbosity a small budget is sent as given (a deployment whose default
@@ -986,7 +1033,9 @@ def _user_facts_footer(result: dict[str, Any]) -> str | None:
     rows = result.get("user_facts") or []
     if not rows:
         return "user facts: none (the context's user facts lane found nothing to add)"
-    lines = [f"user facts ({len(rows)}, not in results):"]
+    # memory-cloud#3245 (v0.212.0+): rows past the second were dropped for the budget.
+    cut = "; more left out to fit --max-chars" if result.get("user_facts_truncated") else ""
+    lines = [f"user facts ({len(rows)}, not in results{cut}):"]
     for row in rows:
         summary = row.get("summary") or "(no summary)"
         memory_id = row.get("memory_id")
@@ -1343,7 +1392,8 @@ def reference(context_id, memory_id):
     "--notices",
     metavar="off",
     callback=_notices_option,
-    help="off: this call's reply carries no service notices (server v0.161.0+), for a "
+    help="off: this call's reply carries no service notices (server v0.161.0+) and none of "
+    "Sleep's questions (v0.213.0+), for a "
     "headless run (cron, CI) with a person's own credential, which would otherwise use up "
     "that person's notices: each is delivered once per person. Adds ?notices=off to the MCP "
     "URL of this call only, whatever the credential source; nothing is stored. 'off' is the "
@@ -1356,7 +1406,10 @@ def bootstrap(context_id, since, include, reply_format, max_chars, notices):
     Prints the context block, its tool guardrails, the pinned memories, the
     upcoming Time Memories and what changed since --since, each lane
     fail-soft (degraded: true when one failed). No search runs: use
-    `kagura recall` for a topic.
+    `kagura recall` for a topic. When the reply has questions (Sleep's
+    questions about your own memories, experimental, server v0.213.0+), they
+    are for the person to answer, in the web UI or an MCP client that lists
+    the lane_questions tool.
 
     \b
     Examples:
@@ -1371,7 +1424,7 @@ def bootstrap(context_id, since, include, reply_format, max_chars, notices):
         result = await client.bootstrap(
             ctx, since=since, include=lanes, max_chars=max_chars, format=reply_format
         )
-        return result.model_dump(mode="json", by_alias=True)
+        return _without_unsent(result, result.model_dump(mode="json", by_alias=True))
 
     _run_client_command(op, context_id, notices=notices)
 
@@ -1379,7 +1432,10 @@ def bootstrap(context_id, since, include, reply_format, max_chars, notices):
 @main.command(name="changes")
 @click.argument("since")
 @click.option("--context-id", "-c", help="Context ID (or set in .kagura.json)")
-@click.option("--until", help="Window end, exclusive (ISO 8601; default: now)")
+@click.option(
+    "--until",
+    help="Window end, exclusive (ISO 8601, or '<N>d' days back: server v0.212.0+; default: now)",
+)
 @click.option(
     "--kinds",
     help="Comma-separated kinds: created,updated,superseded,forgotten,restored "
@@ -1407,7 +1463,8 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
     """
     List what changed in a context since SINCE, oldest first (server v0.93.0+).
 
-    SINCE is ISO 8601 (naive = UTC). Events are created, updated,
+    SINCE is ISO 8601 (naive = UTC) or '<N>d', N days back (0d to 999d;
+    server v0.212.0+). Events are created, updated,
     superseded (with superseded_by), forgotten and restored (`kagura restore`
     or a session rollback; server v0.208.0+); a forgotten memory's events
     carry no summary. Page on with --cursor while has_more is true.
@@ -1417,6 +1474,7 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
       kagura changes 2026-11-01T00:00:00Z
       kagura changes 2026-11-01 --kinds created,forgotten --limit 20
       kagura changes 2026-11-04T09:00:00Z --by-me
+      kagura changes 7d --until 1d
     """
 
     async def op(client: KaguraClient, ctx: str) -> dict[str, Any]:
@@ -2259,7 +2317,7 @@ def context_update(context_id, display_name, description, summary, usage_guide, 
 @click.option(
     "--user-facts-lane/--no-user-facts-lane",
     default=None,
-    help="Have recall also return up to two memories about the user under user_facts, "
+    help="Have recall also return a few memories about the user under user_facts, "
     "apart from the results: fact memories, and where the deployment runs the user-fact "
     "mark, memories of any type judged to be about the user (server v0.184.0+; while the "
     "deployment runs the mark, context owner or workspace owner/admin only, whatever the "
@@ -2569,7 +2627,8 @@ def sleep_report(context_id, report_id, actions_cursor, actions_limit):
     finds the run by REPORT_ID (memory-cloud 0.126.0+ checks read access on
     the run's own context). From memory-cloud 0.82.0 the audit log comes a
     page at a time: while actions_has_more is true, pass actions_next_cursor
-    as --actions-cursor.
+    as --actions-cursor. withheld (memory-cloud 0.213.0+) says that lane
+    actions were left out because the credential is not the person's own.
     """
 
     async def _op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
@@ -2579,9 +2638,27 @@ def sleep_report(context_id, report_id, actions_cursor, actions_limit):
             actions_cursor=actions_cursor,
             actions_limit=actions_limit,
         )
-        return detail.model_dump(mode="json")
+        return _without_unsent(detail, detail.model_dump(mode="json"))
 
     _run_client_command(_op, context_id=None, needs_context=False)
+
+
+def _experimental_undo_note(detail: SleepReportDetail) -> str:
+    """What a rollback of this run also undoes of the experimental Sleep jobs, or ``""``.
+
+    Read from the fetched page of actions and, when the run has more, from
+    the blobs in which the two phases report (memory-cloud#3245).
+    """
+    types = {action.action_type for action in detail.actions}
+    more = detail.actions_has_more
+    undone = []
+    if types & {"lane_pick", "lane_ask"} or (
+        more and "lane_select" in (detail.importance_result or {})
+    ):
+        undone.append("lane picks or questions")
+    if "bundle_write" in types or (more and "topic_bundle" in (detail.consolidation_result or {})):
+        undone.append("topic bundles")
+    return f" It also undoes any {' and '.join(undone)} of the run." if undone else ""
 
 
 @sleep.command(name="rollback")
@@ -2592,8 +2669,10 @@ def sleep_rollback(context_id, report_id, yes):
     """Roll back a completed (or degraded) Sleep Maintenance run.
 
     Reverses edge creation, memory merges, importance updates, scope
-    promotions, and archives. If some steps fail, the summary of what was
-    reversed is still printed and the command exits non-zero.
+    promotions, and archives, and what the experimental Sleep jobs did (lane
+    picks, open questions, topic bundles; memory-cloud 0.213.0+; a run with
+    lane actions needs your own credential). If some steps fail, the summary
+    of what was reversed is still printed and the command exits non-zero.
 
     CONTEXT_ID is kept for backwards compatibility and not sent: the server
     finds the run by REPORT_ID (memory-cloud 0.126.0+ needs the editor or
@@ -2614,11 +2693,11 @@ def sleep_rollback(context_id, report_id, yes):
                     f"Roll back sleep run {report_id}? "
                     f"Started {detail.started_at}, {detail.action_count} action(s). "
                     "This reverses edge creation, merges, importance updates, "
-                    "promotions, and archives.",
+                    f"promotions, and archives.{_experimental_undo_note(detail)}",
                     abort=True,
                 )
             result = await client.rollback_sleep_run(context_id=context_id, report_id=report_id)
-            return result.model_dump(mode="json")
+            return _without_unsent(result, result.model_dump(mode="json"))
 
     try:
         result = asyncio.run(_run())
@@ -2631,7 +2710,9 @@ def sleep_rollback(context_id, report_id, yes):
         partial = {
             "report_id": e.report_id,
             "error": "partial_rollback",
-            "rollback_summary": e.summary.model_dump(mode="json") if e.summary else None,
+            "rollback_summary": (
+                _without_unsent(e.summary, e.summary.model_dump(mode="json")) if e.summary else None
+            ),
         }
         click.echo(json.dumps(partial, indent=2, ensure_ascii=False))
         raise click.ClickException(_exc_message(e)) from e
@@ -3002,8 +3083,8 @@ def _default_context_option(ctx, param, value: str | None) -> str | None:
 # `--tool-profile` / `--add-tools` on `kagura setup claude|codex|hermes|openclaw` (#300).
 _TOOL_PROFILE_HELP = (
     "Add ?profile=NAME to the upstream MCP URL (server v0.73.0+): the tools tools/list "
-    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.210.0); 'full' "
-    "lists every tool (74); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
+    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.214.0); 'full' "
+    "lists every tool (75); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
     "without describe_tools and guide; 'write' (v0.195.0+) lists only remember, "
     "remember_batch, update_memory and forget. The server knows only these five "
     "(case-sensitive) and fails tools/list for any other name. A profile is a view, "
@@ -3020,7 +3101,8 @@ _ADD_TOOLS_HELP = (
 # `--notices off` on `kagura setup claude|codex|hermes|openclaw` (#342).
 _NOTICES_HELP = (
     "Add ?notices=off to the upstream MCP URL (server v0.161.0+): bootstrap replies carry "
-    "no service notices. A notice is delivered once per person, so only a headless "
+    "no service notices and, from v0.213.0, none of Sleep's questions. A notice is "
+    "delivered once per person, so only a headless "
     "connection, one no person reads, should turn them off. 'off' is the only value; "
     "without it notices stay on."
 )

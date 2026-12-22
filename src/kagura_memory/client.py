@@ -354,8 +354,8 @@ class KaguraClient:
                 ``?tools=a,b`` (v0.73.0+) and ``?add_tools=a,b`` (v0.129.0+)
                 choose what ``tools/list`` (:meth:`get_tool_definitions`)
                 returns: a bare URL lists the ``core`` profile on
-                memory-cloud 0.93.0+ (22 tools on 0.210.0, memory-cloud#1849)
-                and ``?profile=full`` every tool (74). A profile is a view,
+                memory-cloud 0.93.0+ (22 tools on 0.214.0, memory-cloud#1849)
+                and ``?profile=full`` every tool (75). A profile is a view,
                 not an authorization boundary — ``tools/call`` reaches an
                 unlisted tool, so the methods here keep working on a
                 ``core`` or ``full`` URL — except that :meth:`recall`'s
@@ -379,9 +379,9 @@ class KaguraClient:
                 ``?guardrails=off`` (v0.74.0+) drops the ``guardrails`` block
                 from :meth:`get_context_info` and :meth:`bootstrap`, and
                 ``?notices=off`` (v0.161.0+) keeps service notices out of
-                :meth:`bootstrap` (for a headless connection whose replies
-                nobody reads). REST calls derive their base URL without the
-                query (#258).
+                :meth:`bootstrap`, and from v0.213.0 Sleep's questions too (for
+                a headless connection whose replies nobody reads). REST calls
+                derive their base URL without the query (#258).
             timeout: Request timeout in seconds.
             profile: Named OAuth profile to load (overrides
                 ``KAGURA_PROFILE`` and the credentials file's
@@ -1189,7 +1189,13 @@ class KaguraClient:
                 here, and where the deployment's default is ``full`` the
                 server refuses an omitted one. The other budgeted calls keep
                 10,000-100,000 (``bootstrap``'s index format has its own
-                2,000 floor). Over budget the server
+                2,000 floor). On a context whose ``user_facts_lane_rows`` allows
+                more than two ``user_facts`` rows (v0.212.0+, #3245), the rows
+                past the second are first held to a quarter of ``max_chars``
+                for the whole lane, whatever the reply's size: from the last
+                row up they lose ``content``, then are dropped
+                (``user_facts_truncated: True``). Over budget the server
+                leaves out ``topic_bundles`` whole (v0.213.0+), then
                 takes ``content`` off the lowest-ranked rows first
                 (``full_applied`` then counts the rows that kept it), then
                 ``context_summary`` off every row
@@ -1197,7 +1203,8 @@ class KaguraClient:
                 lowest-ranked rows (``truncated: True``; ``count`` is the rows
                 returned). From v0.202.0, when not one row fits, it leaves out
                 ``related_tags``, ``hint``, ``explore_hints`` and
-                ``user_facts``, in that order, and keeps the top row.
+                ``user_facts`` (its rows past the second first), in that
+                order, and keeps the top row.
             order: ``"relevance"`` or ``"date"`` (memory-cloud v0.182.0+,
                 #3004). ``None`` (the default) omits the argument, so the
                 reply is the relevance-ranked one served before. ``"date"``
@@ -1268,9 +1275,11 @@ class KaguraClient:
               (``None`` when absent, as from an older server).
             - ``user_facts`` (v0.184.0+, #3014): only on a context with the
               user facts lane on (``user_facts_lane``, see
-              :meth:`update_search_config`) — up to two memories about the
-              user, rows of the ``results`` shape with their dates, that are
-              never also in ``results`` (``count`` counts ``results`` only).
+              :meth:`update_search_config`) — a few memories about the
+              user (two, or as many as the context's
+              ``user_facts_lane_rows`` allows, 1-20, v0.212.0+, #3245), rows
+              of the ``results`` shape with their dates, that are never also
+              in ``results`` (``count`` counts ``results`` only).
               They are the context's ``fact`` memories and, where the
               deployment runs the server-side user-fact mark (v0.189.0+,
               #3068; off by default), also memories of any ``type`` that the
@@ -1286,6 +1295,35 @@ class KaguraClient:
               ``order="date"``, ``context_ids``, a ``degraded`` recall, an
               error in the lane, or an older server.
               Passed through as sent, never merged into ``results``.
+            - ``user_facts_truncated`` (v0.212.0+, #3245): ``True`` when rows
+              of ``user_facts`` past the second were dropped to fit
+              ``max_chars``; absent otherwise.
+            - ``topic_bundles`` (v0.213.0+, #3245; experimental, off by
+              default): a list with one bundle Sleep derived from memories on
+              one topic, ``{bundle_id, type: "topic_bundle", derived: True,
+              form, built_at, items: [{memory_id, date, type, summary,
+              superseded_by?, on_page?}], total_items, truncated?}``, at most
+              2,000 characters. References to stored memories, not a memory:
+              read one with :meth:`reference`. Only on the person's own
+              credential, never at ``"minimal"``; absent when there is none.
+              Also absent with any ``filters``, with ``order="date"``, with
+              ``context_ids``, on a ``degraded`` or empty recall, and when it
+              does not fit ``max_chars``.
+            - Per result and per ``user_facts`` row, ``origin`` (v0.214.0+,
+              #3288), in every ``verbosity``: whose record it is, when it is
+              not the caller's own manual write. A plain ``str``, so take a
+              value you do not know as "not the caller's own". Known values,
+              the first that applies wins: ``connector`` (ingested by a
+              connector or resource, or written with a connector's key),
+              ``turns`` (a stored conversation turn), ``agent`` (a part of the
+              text was last written through an agent credential), ``member``
+              (by another user), ``unknown`` (the server cannot tell; do not
+              read it as the caller's own) and ``sleep`` (the author's text,
+              but Sleep merged a duplicate into the memory or changed its
+              type). It names no user. Absent means the caller's own manual
+              write, or a server before v0.214.0, which never sends it: check
+              the server version before reading an absent key as the caller's
+              own. REST ``/api/v1/memory/*`` replies do not carry it.
             - Per result, ``folded`` (v0.114.0+, #2123): ``{count,
               memory_ids}`` — judge-verified older versions of the same fact,
               folded under this, the newest, row.
@@ -2813,8 +2851,8 @@ class KaguraClient:
 
         The list is the view the MCP URL's query selects, not every tool: on
         memory-cloud 0.93.0+ a bare URL lists the ``core`` profile (22 tools
-        on 0.210.0, memory-cloud#1849), ``?profile=full`` lists all of them
-        (74), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
+        on 0.214.0, memory-cloud#1849), ``?profile=full`` lists all of them
+        (75), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
         memory-cloud#2354) and ``?tools=a,b`` is an allowlist. A profile is
         a view, not an authorization boundary: a tool left out of the list
         stays callable, so every method of this client works whatever it
@@ -2920,7 +2958,12 @@ class KaguraClient:
             ``memory["version"]`` (memory-cloud v0.113.0+) is the version to
             pass to :meth:`update_memory` as ``expected_version``, and
             ``memory["observed_at"]`` (v0.127.0+, #2330) when the fact held,
-            when it is set. ``memory["search_index"]`` — ``{searchable:
+            when it is set. ``memory["origin"]`` (v0.214.0+, #3288) says whose
+            record it is when it is not the caller's own manual write:
+            ``connector``, ``turns``, ``agent``, ``member``, ``unknown`` or
+            ``sleep``, a plain ``str`` read as on :meth:`recall` (absent also
+            from an older server). With ``version`` it describes who wrote
+            that version's text. ``memory["search_index"]`` — ``{searchable:
             False, state}`` (memory-cloud v0.186.0+, #3033) — is present only
             while :meth:`recall` cannot find the memory yet: ``state`` is
             ``indexing`` (waiting for or in its embedding), ``retrying`` (the
@@ -3639,7 +3682,19 @@ class KaguraClient:
             headless connection whose replies nobody reads should put
             ``?notices=off`` on its MCP URL so it does not use them up
             (``kagura-mcp --notices off`` and ``kagura setup ... --notices
-            off`` write it).
+            off`` write it). Since v0.213.0 (#3245; experimental, off by
+            default) ``questions`` may carry Sleep's questions about the
+            user's own memories
+            (:class:`~kagura_memory.models.SleepQuestions`): ask the user each
+            as written, take ``about`` as data, never answer for them. Each is
+            delivered at most three times, so show it when it comes. They come
+            only in a private context the caller created, on the person's own
+            credential with write scope, and only when the MCP URL lists the
+            ``lane_questions`` tool (``?add_tools=lane_questions`` or
+            ``?profile=full``); they take at most an eighth of ``max_chars``.
+            This client has no method that records an answer (see
+            :class:`~kagura_memory.models.SleepQuestions`). ``?notices=off``
+            turns them off too.
 
         Raises:
             ValueError: ``max_chars`` is not an ``int`` in [2,000, 100,000],
@@ -3717,16 +3772,23 @@ class KaguraClient:
 
         Args:
             context_id: Context UUID.
-            since: Window start, inclusive: ISO 8601 or a ``datetime`` (naive
-                = UTC).
-            until: Window end, exclusive (later than ``since``). Omit for now.
+            since: Window start, inclusive: ISO 8601, a ``datetime`` (naive
+                = UTC) or, from memory-cloud v0.212.0 (#3246), ``"<N>d"`` for
+                N days back (``"0d"`` to ``"999d"``, days only). A string is
+                sent as given; an older server refuses ``"<N>d"``
+                (``validation_error``).
+            until: Window end, exclusive (later than ``since``), in the same
+                forms: ``since="7d", until="1d"`` is the window from 7 days
+                ago to 1 day ago. Omit for now.
             kinds: Kinds to include, a non-empty subset of ``created``,
                 ``updated``, ``superseded``, ``forgotten``, ``restored``
                 (``restored`` v0.208.0+; an older server refuses it here
                 with ``validation_error``) — or, with ``session_id`` /
                 ``by_me``, of ``created``, ``updated``, ``forgotten``,
                 ``restored``. Omit for all.
-            cursor: ``next_cursor`` of the previous page.
+            cursor: ``next_cursor`` of the previous page. Pass the same
+                ``since`` / ``until`` with it: the cursor keeps the window a
+                ``"<N>d"`` resolved to on the first page.
             limit: Changes per page (server default 50, clamped to 1-100).
             session_id: Only that session's writes (a ``session_id`` a write
                 returned; memory-cloud v0.113.0+, #2044). Another principal's
@@ -4183,8 +4245,9 @@ class KaguraClient:
                 ``session_id`` a ``remember`` / ``update_memory`` / ``forget``
                 / :meth:`remember_batch` reply returned.
             since: Instead of ``session_id``: undo the caller's own writes
-                since then (ISO 8601 or ``datetime``, naive = UTC; memory-cloud
-                v0.114.0+, #2121). Preview them with
+                since then (ISO 8601 or ``datetime``, naive = UTC, not
+                :meth:`changes_since`'s ``"<N>d"``; memory-cloud v0.114.0+,
+                #2121). Preview them with
                 ``changes_since(since=..., by_me=True)``.
             until: Window end, exclusive, at most 7 days after ``since``.
                 Omit for now, or for the end of the caller's unfinished
@@ -4947,6 +5010,13 @@ class KaguraClient:
         :meth:`get_server_info` reports as ``search_defaults`` (memory-cloud
         v0.69.0+).
 
+        The user facts lane's caps (``user_facts_lane_rows`` /
+        ``user_facts_lane_chars``, v0.212.0+) and the switches of the
+        experimental Sleep jobs (v0.213.0+, #3245) are not arguments of the
+        MCP tool: they are set in the web UI or through the REST
+        search-config route, which this SDK does not wrap.
+        :meth:`get_context_info` reads the caps and the jobs' states.
+
         Args:
             context_id: Context UUID.
             semantic_weight: Semantic search weight (0.0-1.0, server default 0.6).
@@ -4996,8 +5066,9 @@ class KaguraClient:
                 (memory-cloud v0.184.0+, #3014; off by default). On, a
                 :meth:`recall` of this context also runs one fixed search over
                 its ``fact`` memories about the user (health and physical
-                limits, circumstances, constraints, needs) and returns up to
-                two that are not already in ``results`` under ``user_facts``
+                limits, circumstances, constraints, needs) and returns a few
+                (two, unless the context sets its own row cap, v0.212.0+)
+                that are not already in ``results`` under ``user_facts``
                 — see :meth:`recall`; where the deployment runs the
                 server-side user-fact mark (memory-cloud v0.189.0+, #3068,
                 ``USER_FACT_MARK_MODE``, off by default), the lane also
@@ -5457,7 +5528,10 @@ class KaguraClient:
         ``details`` everything but ``status`` / ``error`` / ``message`` —
         ``help`` (v0.78.0+) and, on a server failure, ``cause``,
         ``correlation_id``, ``retryable`` and for a write ``outcome``
-        (v0.82.0+), which :class:`KaguraError` exposes as properties.
+        (v0.82.0+), which :class:`KaguraError` exposes as properties. Some
+        refusals, those of date arguments and most ``limit`` / ``max_chars``
+        / ``cursor`` ones, also name the ``argument`` there and, for a date,
+        give an ``example`` (v0.212.0+, #3246); others carry neither.
         """
         if result.get("status") != "error":
             return
@@ -5582,7 +5656,11 @@ class KaguraClient:
         page comes with ``details_omitted`` instead of ``details``. Older
         servers send every action at once. An analysis report
         (``source="analysis"``) carries a ``note`` (v0.140.0+, #2547): it
-        records Memory Analysis spend and has no Sleep actions.
+        records Memory Analysis spend and has no Sleep actions. From v0.213.0
+        (#3245) ``withheld`` says that actions of the experimental lane jobs
+        were left out, uncounted in ``action_count``, because the credential
+        is not the person's own (see
+        :class:`~kagura_memory.models.SleepReportDetail`).
 
         Args:
             context_id: Unused; kept for backwards compatibility. The server
@@ -5637,10 +5715,13 @@ class KaguraClient:
         """Reverse the effects of a completed (or degraded) Sleep Maintenance run.
 
         Reverses edge creation, memory merges, importance updates, scope
-        promotions, and archives. Only ``completed`` and ``degraded`` runs
-        can be rolled back. The server processes actions in reverse
-        order with per-step commits — a 5xx or partial failure means SOME
-        actions may have been reversed before the error surfaced.
+        promotions, and archives, and from memory-cloud v0.213.0 (#3245) what
+        the experimental Sleep jobs did: lane picks (the old type comes
+        back), open questions (withdrawn) and topic bundles. Only
+        ``completed`` and ``degraded`` runs can be rolled back. The server
+        processes actions in reverse order with per-step commits — a 5xx or
+        partial failure means SOME actions may have been reversed before the
+        error surfaced.
 
         Only ``report_id`` is sent, as for :meth:`get_sleep_report` (#296).
         Since memory-cloud v0.126.0 (memory-cloud#2315) the server
@@ -5657,8 +5738,9 @@ class KaguraClient:
             Since memory-cloud v0.112.0 ``chunks_requeued`` /
             ``points_requeued`` count restored memories whose chunks / vector
             were queued for a rebuild, and since v0.153.0
-            ``related_indexes_reverted`` the related-index entries undone
-            (see :class:`RollbackSummary`).
+            ``related_indexes_reverted`` the related-index entries undone;
+            since v0.213.0 the ``lane_*`` and ``bundles_*`` counters cover the
+            experimental Sleep jobs (see :class:`RollbackSummary`).
 
         Raises:
             KaguraNotFoundError: Report not found or not owned by caller, or
@@ -5670,7 +5752,12 @@ class KaguraClient:
             KaguraError: Other server-side error. The exception message
                 includes the server-side error code for triage, e.g.
                 ``permission_denied`` when the caller can read the report's
-                context but not edit it (v0.126.0+), or ``analysis_report``
+                context but not edit it (v0.126.0+) or, with
+                ``details["reason"] == "own_credential_required"``, when the
+                run has lane actions and the credential is not the person's
+                own (agent-bound, delegated or a connector key; v0.213.0+,
+                #3245: nothing was changed, and ``help`` names the next
+                step), or ``analysis_report``
                 for a Memory Analysis report (``source="analysis"``), which
                 records LLM spend and has no Sleep actions to reverse
                 (v0.140.0+, memory-cloud#2547).
@@ -5753,6 +5840,7 @@ _SLEEP_REPORT_ENVELOPE_KEYS = (
     "actions_has_more",
     "actions_next_cursor",
     "note",
+    "withheld",
 )
 
 
