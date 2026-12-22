@@ -386,8 +386,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "Set ?profile= on the upstream URL: the tools tools/list shows (server "
-            "v0.73.0+). Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.210.0); "
-            "'full' lists every tool (74); 'google' and its alias 'microsoft' (v0.158.0+) "
+            "v0.73.0+). Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.214.0); "
+            "'full' lists every tool (75); 'google' and its alias 'microsoft' (v0.158.0+) "
             "list 'core' without describe_tools and guide; 'write' (v0.195.0+) lists only "
             "remember, remember_batch, update_memory and forget. The server knows only these "
             "five (case-sensitive) and fails tools/list for any other name. A profile is a view, "
@@ -427,7 +427,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="off",
         help=(
             "Set ?notices=off on the upstream URL (server v0.161.0+): bootstrap replies "
-            "carry no service notices. A notice is delivered once per person, so only a "
+            "carry no service notices and, from v0.213.0, none of Sleep's questions. A "
+            "notice is delivered once per person, so only a "
             "headless connection, one no person reads, should turn them off. 'off' is "
             "the only value."
         ),

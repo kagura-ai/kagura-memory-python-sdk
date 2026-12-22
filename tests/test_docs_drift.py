@@ -155,6 +155,16 @@ _STALE_PHRASES = [
     "Checked against memory-cloud up to **v0.210.0**",
     # memory-cloud v0.211.0 (#3237): an in-place update_memory names the memory's context.
     "They name the context the call ran in",
+    # 0.59.0: the SDK is checked against memory-cloud v0.214.0.
+    "Checked against memory-cloud up to **v0.211.0**",
+    # memory-cloud v0.213.0 (#3245) adds lane_questions: ?profile=full lists 75 tools.
+    "every tool (74)",
+    "tools on 0.210.0",
+    "tools on v0.210.0",
+    # memory-cloud v0.212.0 (#3245): a context may set its own lane row cap (1-20).
+    "up to two memories about",
+    # memory-cloud v0.213.0 (#3245): Sleep's lane picker writes revision events.
+    "Sleep maintenance and connector re-indexes write no",
 ]
 
 
@@ -909,6 +919,43 @@ def test_compat_0_58_section() -> None:
         assert term in section, f"the section lacks {term!r}"
     assert "**How this was checked.**" in section
     assert "**Passed through with no SDK change.**" in section and "**Not wrapped.**" in section
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_59_section() -> None:
+    """The 0.59.0 section names its ceiling (memory-cloud v0.214.0), floors and omissions."""
+    section = _compat_sections()["0.59.0"]
+    assert _ceiling(section) == "0.214.0"
+    floors = _min_line(section)
+    for floor in (
+        '0.212.0 `changes_since(since=, until=)` and `kagura changes` with `"<N>d"`',
+        "0.213.0 `BootstrapResponse.questions` (`SleepQuestions`, `SleepQuestion`)",
+        "`SleepReportDetail.withheld`",
+        "0.214.0 `origin` on recall rows and on `reference`'s memory",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    for issue in ("3240", "3245", "3246", "3260", "3288"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks #{issue}"
+    for term in (
+        "do not read it as the caller's own",
+        "never answer for them",
+        "own_credential_required",
+        "`user_facts_truncated: true`",
+        "lists 75 (74 before)",
+        "No call was made",
+    ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section
+    not_wrapped = section.split("**Not wrapped.**", 1)[1]
+    for term in (
+        "`lane_questions`",
+        "`topic-bundles`",
+        "daily-limit-reset",
+        "Turnstile",
+        "`phases`",
+    ):
+        assert term in not_wrapped, f"the Not wrapped list lacks {term!r}"
     assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
 
 

@@ -368,7 +368,7 @@ class WorkspaceClient(KaguraRestClient):
                 does not match here, use ``query``), at most 255 characters.
             agent_id: Only this agent's events (UUID).
             operation: At most 40 characters. The server refuses a value
-                outside its set, at v0.155.0: ``memory.created``,
+                outside its set, at v0.213.0: ``memory.created``,
                 ``memory.updated``, ``memory.deleted``, ``memory.restored``,
                 ``context.created``, ``context.updated``, ``context.deleted``,
                 ``context.restored``, ``member.invited``, ``member.added``,
@@ -377,9 +377,12 @@ class WorkspaceClient(KaguraRestClient):
                 ``credential.updated``, ``credential.revoked``,
                 ``integration.created``, ``integration.updated``,
                 ``integration.deleted``, ``sleep.completed``,
-                ``sleep.failed`` and ``sleep.undo``.
+                ``sleep.failed``, ``sleep.undo`` and (v0.213.0+, #3260)
+                ``workspace.daily_limit_reset``.
             target_type: ``memory`` | ``context`` | ``member`` |
-                ``credential`` | ``integration`` | ``sleep``; sent as given.
+                ``credential`` | ``integration`` | ``sleep`` |
+                ``workspace`` (v0.213.0+; an older server answers 422); sent
+                as given.
             outcome: ``success`` | ``failure`` | ``denied``; sent as given.
             since: Events at or after this timezone-aware time.
             until: Events at or before this timezone-aware time.

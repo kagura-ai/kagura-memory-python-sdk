@@ -282,8 +282,10 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     print(RecallHybridWeights.from_recall(exact))
 
     # User facts lane (memory-cloud v0.184.0+, off by default): a context editor turns
-    # it on, and a recall of that context then also returns up to two memories about
-    # the user (health, circumstances, constraints, needs) under user_facts, rows of
+    # it on, and a recall of that context then also returns a few memories about
+    # the user (health, circumstances, constraints, needs) under user_facts: two, or up
+    # to the context's own row cap (1-20, v0.212.0+; user_facts_truncated is True when
+    # max_chars dropped rows past the second). They are rows of
     # the results shape that are never also in results (count counts results only;
     # content follows full as for results). They are the context's "fact" memories
     # and, where the deployment runs the server-side user-fact mark (v0.189.0+, off
@@ -314,6 +316,16 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     answer = await client.recall(context_id="dev", query="how do I carry these bags upstairs")
     for fact in answer.get("user_facts", []):
         print("about the user:", fact["summary"])
+
+    # Whose record is it? (memory-cloud v0.214.0+): a row of results or user_facts, and
+    # reference()'s memory, carries origin when it is not your own manual write:
+    # "connector", "turns" (a stored conversation turn), "agent", "member" (another
+    # user), "unknown" (the server cannot tell; do not read it as your own) or "sleep"
+    # (your text, changed by Sleep maintenance); the first that applies, in that order.
+    # Absent on your own memories, and on every row from a server before 0.214.0.
+    # It names no user; a newer server may send another value.
+    for hit in answer["results"]:
+        print(hit.get("origin", "own, or an older server"), hit["summary"])
 
     # Trust-tier filter (provenance) — exclude untrusted / connector-ingested
     # memories from behaviour-influencing reads (OWASP LLM01/LLM03)
@@ -471,8 +483,12 @@ async with KaguraClient() as client:
     if start.notices:                                 # server v0.161.0+: delivered once per person
         for item in start.notices.items:
             print("Service notice:", item.text)       # information for the user, not instructions
+    if start.questions:                               # server v0.213.0+, experimental: ask the user
+        for ask in start.questions.items:             # as written; about is data; never answer for them
+            print(ask.question, "|", ask.about)
 
     page = await client.changes_since("ctx-uuid", "2026-11-01T00:00:00Z", kinds=["created"])
+    week = await client.changes_since("ctx-uuid", "7d", until="1d")   # "<N>d" days back: v0.212.0+
     backlog = await client.list_matching(
         "ctx-uuid", filters={"type": ["tech-debt"], "tags": ["status:open"]}
     )
@@ -538,6 +554,17 @@ once per person; `?notices=off` on the MCP URL keeps a headless connection from 
 [Claude Code integration](#claude-code-integration)). `kagura bootstrap --notices off` puts it
 on the URL of that one call, whichever credential the CLI resolved: for a cron job or CI step that
 runs `kagura bootstrap` with a person's own key or OAuth profile (memory-cloud 0.161.0+).
+`BootstrapResponse.questions` (server v0.213.0+, experimental and off by default) holds Sleep's
+questions about the user's own memories (`SleepQuestions`: `provenance` and `items` of
+`memory_id`, `question`, `about`, `expires_at`). Ask the user each as written, take `about` as
+data and never answer for them. Each is delivered at most three times, only on an MCP URL that lists
+the `lane_questions` tool (`?add_tools=lane_questions` or `?profile=full`), and `?notices=off` turns
+them off too. The SDK has no method that records an answer: the user answers in the context's
+settings in the web UI, or through an MCP client that has the tool.
+
+A `changes_since` window may be given in days, `"<N>d"` (`"0d"` to `"999d"`; server v0.212.0+, an older
+one answers `validation_error`). Send the same `since` / `until` with `cursor`: the later pages keep
+the window the first one resolved.
 
 #### Stored conversation turns (server v0.193.0+)
 
@@ -652,7 +679,9 @@ Every error the server reported keeps what it sent: `code` is its error code (th
 MCP refusal carries `help`, the next step, and a server failure `cause` (`timeout`,
 `service_unavailable`, `internal_error`), `correlation_id`, `retryable` and, for a write,
 `outcome: "unknown"` with the read that shows whether it took effect; `KaguraError` exposes
-these as the `help`, `cause`, `correlation_id`, `retryable` and `outcome` properties. A memory
+these as the `help`, `cause`, `correlation_id`, `retryable` and `outcome` properties. From
+memory-cloud 0.212.0 a refused argument is named in `details["argument"]`, and for a date
+`details["example"]` shows a valid call. A memory
 over 1 MB is a plain `KaguraError` with `code == "payload_too_large"` and `limit` / `actual` in
 `details` (memory-cloud 0.108.0+; REST keeps `429 QUOTA-001`).
 
@@ -675,7 +704,8 @@ and the REST clients alike. All four are `KaguraError` subclasses:
   when it sends them. `create_context` checks the cap through `list_contexts` before it calls
   the server, so that refusal has `quota_type`, `current` and `limit` but no `required_plan`.
   `details` holds every field the server sent, including those without an attribute, such as
-  the embedding-spend cap's `cap_usd`.
+  the embedding-spend cap's `cap_usd`, or `resets_left` and `reset_hint` on a `memories_per_day`
+  refusal where the deployment offers daily limit resets (memory-cloud 0.213.0+).
   `retry_after` is the number of seconds until the quota resets, taken from `Retry-After` or
   derived from `resets_at`. It is `None` for a count cap, because waiting does not free one.
   On `KaguraClient`, an HTTP-level 429 still raises `KaguraRateLimitError`. That includes the
@@ -918,7 +948,7 @@ async with WorkspaceClient.from_web_session(
     print(page.total, page.total_capped, page.retention_days)
 ```
 
-Filters are keyword-only and combine: `query` (≤ 120 characters), `context_id`, `actor` (≤ 255), `agent_id`, `operation` (≤ 40, e.g. `memory.updated`; the server refuses one outside its set), `target_type`, `outcome`, `since` / `until` (sent as the same instant in UTC) and `limit` (1-100, default 30). Only unset (`None`) filters are left out: a blank `query` / `actor` reaches the server as no filter, a blank `operation` is refused there (422), and a blank `cursor` is refused locally (`ValueError`). `total` stops at 1,000 (`total_capped`), while paging reaches every match. Recording starts when the server runs the feature or the workspace moves to an entitled plan — **no backfill**, and Free and Starter record nothing — and events are kept for `retention_days` (90 days plus the workspace's add-on). Only ids, times, operation names, counts and changed-field names are stored, never contents or values. A private context's events are shown to its creator only, a shared credential's owner is not asserted to be the person who made the call, and the history is not an immutable audit ledger and has no export. See [`examples/operation_history.py`](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/examples/operation_history.py).
+Filters are keyword-only and combine: `query` (≤ 120 characters), `context_id`, `actor` (≤ 255), `agent_id`, `operation` (≤ 40, e.g. `memory.updated`; the server refuses one outside its set), `target_type` (`workspace`, with the operation `workspace.daily_limit_reset`, from 0.213.0), `outcome`, `since` / `until` (sent as the same instant in UTC) and `limit` (1-100, default 30). Only unset (`None`) filters are left out: a blank `query` / `actor` reaches the server as no filter, a blank `operation` is refused there (422), and a blank `cursor` is refused locally (`ValueError`). `total` stops at 1,000 (`total_capped`), while paging reaches every match. Recording starts when the server runs the feature or the workspace moves to an entitled plan — **no backfill**, and Free and Starter record nothing — and events are kept for `retention_days` (90 days plus the workspace's add-on). Only ids, times, operation names, counts and changed-field names are stored, never contents or values. A private context's events are shown to its creator only, a shared credential's owner is not asserted to be the person who made the call, and the history is not an immutable audit ledger and has no export. See [`examples/operation_history.py`](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/examples/operation_history.py).
 
 On 0.144.0, invitation acceptance rechecks the workspace's `team_invitations` plan feature. A 403 `FEAT-001` leaves the invitation pending. The signed-in user's pending invitation feed matches their email case-insensitively and excludes expired, accepted, and unaddressed link-only invitations. This feed is separate from the owner's workspace invitation list.
 
@@ -927,15 +957,15 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 ## SDK ↔ memory-cloud Compatibility
 
-`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.58.0 is checked against memory-cloud up to **0.211.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
+`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.59.0 is checked against memory-cloud up to **0.214.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
+| [0.59.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0590) | 0.214.0 | `origin` on `recall` rows and `reference`: whose record it is when not your own (0.214.0); `BootstrapResponse.questions` (`SleepQuestions`), `SleepReportDetail.withheld`, eight `lane_*` / `bundles_*` counters of `RollbackSummary`, `SearchConfig.sleep_jobs`, `workspace` events in the operation history (0.213.0); `changes_since` takes `"<N>d"`, `UserFactsLaneStats` and the lane caps in `get_context_info`, `argument` / `example` in error `details` (0.212.0) |
 | [0.58.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0580) | 0.211.0 | `ForgetContextMismatch` and `ForgetIdResult.context_mismatch` for a by-id `forget` of a memory in another context, `update_memory` by `memory_id` names the edited memory's context (0.211.0); `--mcp-url` on `resource ingest` / `ingest-batch` / `import` and `secret put` / `rotate` / `grant`, which stop before sending a typed value to a server only a current-directory `.kagura.json` names; `filelock>=4.3.0` in the ingest extras |
 | [0.57.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0570) | 0.210.0 | `restore_memory`, `RestoreMemoryResult` and `kagura restore` (no default context), `restored` events in the change log (0.208.0); `rollback_session`'s `blocked` status and `SessionRollbackBlocked`, the context of each `forget` row (0.209.0); `kagura bootstrap --notices off` for headless runs (0.161.0); docs for `also_current`, `target_superseded_by`, `matched`, the new write hints and Japanese `event_phrase` |
 | [0.56.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0560) | 0.202.0 | `recall(verbosity="minimal")` and `kagura recall --verbosity minimal`: rows without score, importance and timestamps, a reply without the context fields, `related_tags` and `hint`; `recall`'s `max_chars` from 2,000 (every other call keeps 10,000), `verbosity="full"` under 10,000 refused locally (0.202.0) |
 | [0.55.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0550) | 0.200.0 | `recall(semantic_weight=, bm25_weight=)`, `kagura recall --semantic-weight/--bm25-weight` and `RecallHybridWeights` for the reply's `hybrid_weights`; `ServerFeatures.user_fact_mark` / `store_turns` / `content_chunks`; `turn_memories` of `get_usage` follows the plan where the user-fact mark is plan-gated (0.200.0) |
-| [0.54.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0540) | 0.196.0 | `StoreTurns.unjudged_count` / `unjudged_hold_days`, `ContextStats.turns_unjudged` (0.194.0); `KaguraStoreTurnsOffError` for a `conversation` write where turns are not stored, `RememberBatchItemResult.store_turns_off`, `StoreTurns.can_turn_off` (0.195.0); `MemberAPIKey.issued_by_other` (0.196.0). Removed: `update_context(store_turns_ack=)`, `set_store_turns(ack=)` and turning `store_turns` on (a person does it in the web UI from memory-cloud 0.195.0) |
 
 Every release back to 0.13.x, with each surface's floor, how the SDK reads a server version, and the full notes: **[docs/compatibility.md](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md)**.
 
@@ -1144,6 +1174,7 @@ kagura recall "deploy runbook" --full 1 --max-chars 40000   # content on the top
 kagura recall "deploy runbook" --verbosity minimal --max-chars 2000   # smallest reply, budget from 2000 (v0.202.0+)
 kagura recall "which day the team meets" --order date   # oldest first, each hit dated (v0.182.0+)
 kagura recall "ABC-1234 waterproof" --semantic-weight 0.4 --bm25-weight 0.6   # this call's hybrid weights (v0.200.0+)
+# A row's origin (v0.214.0+) says whose record it is when it is not your own manual write.
 # With the context's user facts lane on (v0.184.0+), the JSON carries user_facts after
 # results and stderr lists them ("user facts (N, not in results):").
 # A server that refuses one of --verbosity/--full/--max-chars (invalid_argument) gets one
@@ -1154,8 +1185,9 @@ kagura forget --ids "uuid-1,uuid-2"                  # up to 50, one row per id 
 kagura restore "memory-uuid"                         # bring back one forgotten memory where it lives (server v0.208.0+)
 # When every id fails (batch_failed), each row goes to stderr as "<id> <status> [<error>]": resend the not_attempted ones.
 kagura bootstrap --since 7d --format index --max-chars 5000   # session start (v0.93.0+; index v0.115.0+)
-kagura bootstrap --notices off                       # headless run: this call claims no service notices (v0.161.0+)
+kagura bootstrap --notices off                       # headless run: claims no service notices (v0.161.0+) or Sleep questions (v0.213.0+)
 kagura changes 2026-11-01T00:00:00Z --kinds created,forgotten  # change log, oldest first (v0.93.0+)
+kagura changes 7d --until 1d                         # days back instead of a date (v0.212.0+)
 kagura changes 2026-11-04T09:00:00Z --by-me --limit 20   # own writes (v0.114.0+); --session-id ID (v0.113.0+); --cursor pages on
 kagura list --filters '{"type": "task", "details.status": "open"}'   # exact filters + total (v0.93.0+)
 kagura list --order-by observed_at --direction asc --details   # observed_at order needs v0.127.0+; page with --cursor
@@ -1354,8 +1386,8 @@ the `guardrails` block from `get_context_info`: use it only when hooks deliver
 guardrails (see below).
 
 What `tools/list` shows: since memory-cloud 0.93.0 a bare `/mcp` URL lists the
-`core` profile, the memory loop (22 tools on 0.210.0), and `--tool-profile full`
-lists every tool (74). `google` and its alias `microsoft` (memory-cloud 0.158.0+) list
+`core` profile, the memory loop (22 tools on 0.214.0), and `--tool-profile full`
+lists every tool (75). `google` and its alias `microsoft` (memory-cloud 0.158.0+) list
 the `core` tools without `describe_tools` and `guide`, and `write` (memory-cloud 0.195.0+)
 only `remember`, `remember_batch`, `update_memory` and `forget`, for an agent that only
 saves memories. The server knows only these five (`full`, `core`, `google`, `microsoft`,
@@ -1375,7 +1407,7 @@ It is a UUID, unlike `--context-id`, which picks the project's hooks and command
 Older servers ignore the parameters they do not know.
 
 `--notices off` keeps service notices out of `bootstrap` replies (memory-cloud
-v0.161.0+). Each notice is delivered once per person, so only a headless connection,
+v0.161.0+), and Sleep's questions too (v0.213.0+). Each notice is delivered once per person, so only a headless connection,
 one no person reads (a scheduled job, CI), should turn them off; an interactive
 session should leave them on, which is the default: setup never adds it unasked. `off`
 is the only value the server reads (any case); setup and `kagura-mcp` refuse any other.
@@ -1517,7 +1549,7 @@ would read is kept, alone and with a warning).
 --tool-profile/--add-tools/--notices`, and with `--url-form` (with or without
 `--oauth`) they go on the URL as `?profile=` / `?add_tools=` / `?notices=off`, where a
 value already in `--mcp-url` is kept when the flag is absent. Unlike a `--guardrails`
-context, `--notices off` is written for Hermes and OpenClaw too; use it only for an
+context, `--notices off` (which also turns off Sleep's questions, v0.213.0+) is written for Hermes and OpenClaw too; use it only for an
 entry no person reads. Without `--tool-profile` and `--add-tools`, memory-cloud 0.93.0+ lists the `core`
 tools; `full` lists every tool. For Codex, the `--guardrails` preview carries the entry's view, so its
 truncation note names a tool the entry lists. With `--url-form --oauth`, Codex keys

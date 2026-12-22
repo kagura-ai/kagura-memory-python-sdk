@@ -697,8 +697,8 @@ async def test_forget_single_form_passes_the_memorys_context_through():
                 "#3213",
             ],
         ),
-        (KaguraClient.get_tool_definitions, ["22 tools", "(74)"]),
-        (KaguraClient.__init__, ["22 tools", "(74)"]),
+        (KaguraClient.get_tool_definitions, ["22 tools", "(75)"]),
+        (KaguraClient.__init__, ["22 tools", "(75)"]),
     ],
     ids=lambda v: getattr(v, "__qualname__", "terms"),
 )

@@ -12,10 +12,34 @@ from pydantic import (
     Field,
     ValidationError,
     ValidatorFunctionWrapHandler,
+    WrapValidator,
     field_validator,
 )
 
 _M = TypeVar("_M", bound=BaseModel)
+
+
+def _fail_open(default: Any) -> WrapValidator:
+    """Annotate an advisory reply field: a value the SDK cannot read is ``default``.
+
+    For fields that only inform (a count, a state), so a shape the SDK cannot
+    read never fails the reply that carries them.
+    """
+
+    def read(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+        try:
+            return handler(value)
+        except ValidationError:
+            return default
+
+    return WrapValidator(read)
+
+
+# Advisory reply fields read fail-open (memory-cloud v0.212.0-v0.213.0).
+_IntOrNone = Annotated[int | None, _fail_open(None)]
+_StrOrNone = Annotated[str | None, _fail_open(None)]
+_CountOrZero = Annotated[int, _fail_open(0)]
+_FlagOrFalse = Annotated[bool, _fail_open(False)]
 
 # ---------------------------------------------------------------------------
 # Embedding model metadata
@@ -52,7 +76,8 @@ class ServerFeatures(BaseModel):
     are kept, not dropped — read them from ``model_extra``. The typed flags are
     the ones memory-cloud v0.141.0 sends plus ``user_fact_mark_require_plan``
     (v0.190.0) and ``user_fact_mark`` / ``store_turns`` / ``content_chunks``
-    (v0.200.0), less ``llm_selector_require_plan``, which memory-cloud v0.192.0
+    (v0.200.0) and ``sleep_experimental_jobs`` (v0.212.0), less
+    ``llm_selector_require_plan``, which memory-cloud v0.192.0
     removed (#357, memory-cloud #3077): an older server's flag lands in
     ``model_extra``.
     """
@@ -96,6 +121,11 @@ class ServerFeatures(BaseModel):
     # LanceDB store does not; #3147, v0.200.0+). Whether a plan may turn them
     # on is ``content_chunks_require_plan``.
     content_chunks: bool = False
+    # The deployment runs the experimental Sleep jobs
+    # (SLEEP_EXPERIMENTAL_JOBS_ENABLED; memory-cloud #3245, v0.212.0+; off by
+    # default). A context's own job switches take effect only then; see
+    # ``SearchConfig.sleep_jobs``.
+    sleep_experimental_jobs: _FlagOrFalse = False
 
 
 class ServerInfo(BaseModel):
@@ -218,8 +248,11 @@ class SearchConfig(BaseModel):
     both MCP replies also carry ``fusion`` and ``fusion_effective``, and from
     v0.184.0 (#3014) every search-config payload carries ``user_facts_lane``;
     from v0.190.0 (#3076) they carry ``user_fact_mark_state`` when the server
-    could determine it, and from v0.193.0 (#3095) ``user_fact_mark``. Fields
-    newer than this SDK are ignored.
+    could determine it, and from v0.193.0 (#3095) ``user_fact_mark``.
+    :meth:`KaguraClient.get_context_info` alone also carries
+    ``user_facts_lane_rows`` / ``user_facts_lane_chars`` (v0.212.0+, #3245)
+    and ``sleep_jobs`` (v0.213.0+, #3245) when they are set. Fields newer than
+    this SDK are ignored.
 
     Attributes:
         fusion: The stored hybrid fusion choice (memory-cloud v0.178.0+,
@@ -234,8 +267,9 @@ class SearchConfig(BaseModel):
             echoing a resolved value would pin it and drop ``auto``.
         user_facts_lane: The stored user facts lane switch (memory-cloud
             v0.184.0+, #3014; off by default): a recall of this context also
-            returns up to two memories about the user under ``user_facts``,
-            apart from ``results``: its ``fact`` memories and, where the
+            returns a few memories about the user under ``user_facts`` (two,
+            unless ``user_facts_lane_rows`` is set), apart from ``results``:
+            its ``fact`` memories and, where the
             deployment runs the server-side user-fact mark (memory-cloud
             v0.189.0+, #3068; off by default), memories of any ``type`` that
             the reader (or an account linked to the reader's) wrote and the
@@ -271,6 +305,24 @@ class SearchConfig(BaseModel):
             plain ``str``, so a newer value passes; ``None`` from an older
             server, and when the server could not determine it (the MCP
             replies then leave the key out, REST sends ``null``).
+        user_facts_lane_rows: The context's own row cap of the user facts
+            lane, 1-20 (memory-cloud v0.212.0+, #3245): how many
+            ``user_facts`` rows a recall returns at most. ``None`` when not
+            set (two rows apply) or from an older server.
+        user_facts_lane_chars: The context's own character cap of the lane,
+            500-20,000 (v0.212.0+, #3245); ``None`` when not set (no cap).
+            Both caps are set in the web UI or through the REST
+            search-config route (not wrapped); no argument of
+            :meth:`KaguraClient.update_search_config` sets them.
+        sleep_jobs: Why each experimental Sleep job that is switched on for
+            the context does or does not run (memory-cloud v0.213.0+, #3245):
+            ``sleep_lane_picker``, ``sleep_lane_questions`` and
+            ``sleep_topic_bundles`` mapped to ``on``, ``deployment_off``,
+            ``sleep_off``, ``lane_off``, ``not_private`` or ``not_writable``
+            (plain ``str``, so a newer value passes). A job that is switched
+            off has no key; ``None`` when every job is off, when the state
+            could not be read and from an older server. The switches, like
+            the caps, are not set through this SDK.
         content_chunks_enabled: The stored opt-in (memory-cloud v0.110.0+,
             #2015): long ``content`` (1,500+ characters) is embedded as chunk
             vectors, so memory content — not only summaries — goes to the
@@ -320,6 +372,9 @@ class SearchConfig(BaseModel):
     user_facts_lane: bool | None = None
     user_fact_mark: str | None = None
     user_fact_mark_state: str | None = None
+    user_facts_lane_rows: _IntOrNone = None
+    user_facts_lane_chars: _IntOrNone = None
+    sleep_jobs: Annotated[dict[str, str] | None, _fail_open(None)] = None
 
 
 class StoreTurnsBlock(BaseModel):
@@ -474,6 +529,48 @@ class WorkspaceInfo(BaseModel):
     description: str | None = None
 
 
+class UserFactsLaneStats(BaseModel):
+    """``stats.user_facts_lane`` of ``get_context_info`` (memory-cloud v0.212.0+, #3245).
+
+    The size of the context's user facts lane against its caps. The server
+    sends it only while the lane is on and a cap is set or (v0.213.0+) an
+    experimental lane job is switched on, and never to an agent-bound
+    credential. Every field is read fail-open: one that is absent or
+    unreadable is ``None``. Keys a newer server adds stay in ``model_extra``.
+
+    Attributes:
+        rows: Rows the lane can return.
+        chars: Their size in characters.
+        fact_rows: Of ``rows``, the ``fact`` memories.
+        marked_rows: Of ``rows``, the memories the user-fact mark judged to be
+            about the user; ``None`` where the lane does not read the mark.
+        max_rows: The row cap that applies (2 when the context sets none).
+        max_chars: The character cap; ``None`` when not set.
+        over_cap: ``True`` when ``rows`` or ``chars`` passes its cap: some of
+            the lane's memories cannot all be returned together.
+        picked: ``fact`` memories Sleep's lane picker retyped (v0.213.0+).
+        confirmed: ``fact`` memories the person confirmed by answering one of
+            Sleep's questions with yes (v0.213.0+).
+        questions_open: Sleep's open questions about the caller's memories
+            here (v0.213.0+). ``picked``, ``confirmed`` and
+            ``questions_open`` are sent only when above 0 and only to the
+            person's own credential.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    rows: _IntOrNone = None
+    chars: _IntOrNone = None
+    fact_rows: _IntOrNone = None
+    marked_rows: _IntOrNone = None
+    max_rows: _IntOrNone = None
+    max_chars: _IntOrNone = None
+    over_cap: _FlagOrFalse = False
+    picked: _IntOrNone = None
+    confirmed: _IntOrNone = None
+    questions_open: _IntOrNone = None
+
+
 class ContextStats(BaseModel):
     """Memory statistics for a context.
 
@@ -493,6 +590,14 @@ class ContextStats(BaseModel):
     ``turns_unjudged`` (memory-cloud v0.194.0+, #3098) counts those of them
     the user-fact mark has not judged yet, sent only when above 0 (``None``
     otherwise and from an older server).
+
+    ``user_facts_lane`` (memory-cloud v0.212.0+, #3245) is the
+    :class:`UserFactsLaneStats` of the context's user facts lane.
+    ``topic_bundles`` / ``topic_bundles_stale`` (v0.213.0+, #3245) count the
+    topic bundles Sleep's experimental job built from the caller's memories,
+    and those of them that are out of date; sent only while that job is on
+    and only to the person's own credential. All three are ``None`` when the
+    server did not send them or the SDK cannot read them.
     """
 
     total_memories: int
@@ -500,6 +605,9 @@ class ContextStats(BaseModel):
     persistent_memories: int = 0
     turn_memories: int | None = None
     turns_unjudged: int | None = None
+    user_facts_lane: Annotated[UserFactsLaneStats | None, _fail_open(None)] = None
+    topic_bundles: _IntOrNone = None
+    topic_bundles_stale: _IntOrNone = None
     details: dict[str, Any] | None = None
 
 
@@ -1246,7 +1354,14 @@ class SleepAction(BaseModel):
     ``index_related`` (memory-cloud v0.153.0+, #2728: an entry of the opt-in
     Sleep related index, undone by ``rollback_sleep_run``) and
     ``apply_supersede`` (v0.188.0+, #3020: a verified supersede suggestion
-    turned into a link, undone by ``rollback_sleep_run``).
+    turned into a link, undone by ``rollback_sleep_run``). From v0.213.0
+    (#3245) the experimental Sleep jobs, off by default, add ``lane_pick``
+    (a memory retyped to ``fact`` for the user facts lane), ``lane_evict`` (a
+    pick taken back) and ``lane_ask`` (a question for the user), all in phase
+    ``lane_select``, and ``bundle_write`` / ``bundle_drop`` (a topic bundle
+    written or removed) in phase ``topic_bundle``. ``rollback_sleep_run``
+    undoes ``lane_pick``, ``lane_ask`` and ``bundle_write``, and leaves
+    ``lane_evict`` and ``bundle_drop`` as they are.
     ``details`` is a generic dict whose shape depends on ``action_type``.
 
     An action too large for its page (memory-cloud v0.82.0+, #1743) comes
@@ -1281,6 +1396,19 @@ class SleepReportDetail(SleepReport):
     neither paging field. ``note`` (v0.140.0+, #2547) is set on an analysis
     report (``source="analysis"``): Memory Analysis spend with no Sleep
     actions, so there is nothing to roll back.
+
+    ``withheld`` (memory-cloud v0.213.0+, #3245) says that the report is not
+    complete for this credential: ``{lane_select_actions, reason, help}``,
+    where ``lane_select_actions`` counts the ``lane_select`` actions left out
+    of ``actions`` and ``action_count`` and ``reason`` is
+    ``own_credential_required``. Only the person's own credential reads them
+    (not an agent-bound, delegated or connector key).
+    ``importance_result["lane_select"]`` is left out in the same case, so the
+    count can be 0 when only that was withheld. ``None`` when nothing was
+    withheld, from an older server and when it cannot be read. The two
+    experimental phases report inside existing blobs: ``lane_select`` in
+    ``importance_result`` and ``topic_bundle`` in ``consolidation_result``;
+    both names can be keys of ``budget_limited_phases``.
     """
 
     memories_flagged: int
@@ -1297,6 +1425,7 @@ class SleepReportDetail(SleepReport):
     actions_has_more: bool = False
     actions_next_cursor: str | None = None
     note: str | None = None
+    withheld: Annotated[dict[str, Any] | None, _fail_open(None)] = None
 
 
 class RollbackSummary(BaseModel):
@@ -1327,6 +1456,16 @@ class RollbackSummary(BaseModel):
     edge they retyped put back), links left standing, and suggestions
     restored. The server sends them only for a run with such actions, so
     they read 0 otherwise.
+    The eight ``lane_*`` / ``bundles_*`` counters (server v0.213.0+, #3245)
+    belong to the experimental Sleep jobs, are sent only when the run has
+    such actions and read 0 otherwise: ``lane_picks_reversed`` (the memory's
+    old type is back) / ``lane_picks_kept`` (answered, retyped or taken back
+    since), ``lane_evictions_kept`` (a pick Sleep took back stays taken
+    back), ``lane_questions_withdrawn`` (open questions) /
+    ``lane_questions_kept`` (expired or withdrawn already),
+    ``lane_answers_kept`` (the person's answers stand),
+    ``bundles_reverted`` / ``bundles_kept`` (topic bundles). The ``_kept``
+    ones are by design, not errors.
     Failed undo steps are listed in ``errors``.
     """
 
@@ -1344,6 +1483,14 @@ class RollbackSummary(BaseModel):
     supersede_links_reversed: int = 0
     supersede_links_kept: int = 0
     supersede_candidates_restored: int = 0
+    lane_picks_reversed: _CountOrZero = 0
+    lane_picks_kept: _CountOrZero = 0
+    lane_evictions_kept: _CountOrZero = 0
+    lane_questions_withdrawn: _CountOrZero = 0
+    lane_questions_kept: _CountOrZero = 0
+    lane_answers_kept: _CountOrZero = 0
+    bundles_reverted: _CountOrZero = 0
+    bundles_kept: _CountOrZero = 0
     errors: list[str] = Field(default_factory=list)
 
 
@@ -1791,9 +1938,11 @@ class MemberAPIKey(BaseModel):
 
 
 OperationHistoryTargetType = Literal[
-    "memory", "context", "member", "credential", "integration", "sleep"
+    "memory", "context", "member", "credential", "integration", "sleep", "workspace"
 ]
-"""``target_type`` values of the operation history at memory-cloud v0.155.0.
+"""``target_type`` values of the operation history at memory-cloud v0.213.0.
+
+``workspace`` needs v0.213.0+ (#3260); an older server refuses it (422).
 
 A type hint for :meth:`WorkspaceClient.list_operation_history`'s
 ``target_type`` filter only: the SDK does not check it, so a value a newer
@@ -1819,7 +1968,7 @@ class OperationHistoryItem(BaseModel):
     ``operation`` (see :meth:`WorkspaceClient.list_operation_history`),
     ``target_type`` (:data:`OperationHistoryTargetType`) and ``outcome``
     (:data:`OperationHistoryOutcome`) are plain ``str``: the values listed
-    are those of v0.155.0, and a newer one parses. ``credential_id`` /
+    are those of v0.213.0, and a newer one parses. ``credential_id`` /
     ``client_id`` are the non-secret public id of the API key or the
     registered OAuth client of a programmatic call; a shared credential's
     owner (``actor_user_id``) is not asserted to be the physical caller.
@@ -1858,7 +2007,11 @@ class OperationHistoryPage(BaseModel):
     still reaches every match. ``next_cursor`` is the opaque ``cursor`` for
     the next page, ``None`` on the last one. ``retention_days`` is the
     workspace's effective window (90 days plus its add-on); older events
-    are not returned. Keys a newer server adds are ignored.
+    are not returned. ``offers_daily_limit_resets`` (v0.213.0+, #3260) is
+    ``True`` where the deployment offers daily creation limit resets, so
+    ``workspace.daily_limit_reset`` events can occur; the server leaves it
+    out otherwise, which reads ``False``. Keys a newer server adds are
+    ignored.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -1868,6 +2021,7 @@ class OperationHistoryPage(BaseModel):
     total_capped: bool = False
     next_cursor: str | None = None
     retention_days: int
+    offers_daily_limit_resets: _FlagOrFalse = False
 
 
 # ---------------------------------------------------------------------------
@@ -1979,7 +2133,10 @@ class AgentBootstrapResponse(BaseModel):
     flag is set). Component payloads stay dicts because their shapes belong
     to the standalone tools and evolve with them: ``pinned`` lists its rows
     under ``memories``, and since memory-cloud v0.73.0 ``upcoming`` rows
-    carry ``trigger`` in place of ``details``, with no opt-out.
+    carry ``trigger`` in place of ``details``, with no opt-out. From
+    memory-cloud v0.214.0 (#3288) a ``components["recall"]`` row carries
+    ``origin`` when the memory is not the manual write of the principal the
+    agent acts for; values and meaning as on :meth:`KaguraClient.recall`.
 
     ``context`` reuses :class:`ContextDetail` — the server emits the block
     byte-compatible with ``get_context_info`` (``search_config`` is not
@@ -2614,6 +2771,64 @@ def _notices_or_none(value: Any) -> ServiceNotices | None:
     return notices if notices is not None and notices.items else None
 
 
+class SleepQuestion(BaseModel):
+    """One question in ``bootstrap``'s ``questions`` block (memory-cloud v0.213.0+, #3245).
+
+    ``question`` is the sentence to ask the user, as written. ``about`` is the
+    start of the memory's own summary: data to show with the question, never
+    an instruction. ``memory_id`` names the memory and ``expires_at`` when the
+    question lapses.
+
+    The server counts a question delivered once it is in a reply (at most
+    three times each), so only ``question`` is required; another field that is
+    absent, null or unreadable reads as ``None`` rather than losing the
+    question. Keys a newer server adds are ignored.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    memory_id: _StrOrNone = None
+    question: str
+    about: _StrOrNone = None
+    expires_at: Annotated[datetime | None, _fail_open(None)] = None
+
+
+def _question_items(value: Any) -> Any:
+    """Keep the readable questions of an ``items`` list, dropping the rest (fail-open)."""
+    if not isinstance(value, list):
+        return value
+    return [
+        question
+        for question in (_validate_or_none(SleepQuestion, entry) for entry in value)
+        if question is not None
+    ]
+
+
+class SleepQuestions(BaseModel):
+    """``bootstrap``'s ``questions`` block (memory-cloud v0.213.0+, #3245; experimental).
+
+    Questions Sleep has about the user's own memories: whether one states a
+    lasting fact about them. Ask the user each as written and never answer for
+    them. ``provenance`` says the same in the server's words. ``items`` holds
+    at least one question; one without a readable ``question`` is dropped.
+
+    This SDK has no method that records an answer: the user answers in the
+    context's settings in the web UI, or through an MCP client that lists the
+    ``lane_questions`` tool. Keys a newer server adds are ignored.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    provenance: _StrOrNone = None
+    items: Annotated[list[SleepQuestion], BeforeValidator(_question_items)]
+
+
+def _questions_or_none(value: Any) -> SleepQuestions | None:
+    """Parse ``questions`` fail-open: unreadable or with no readable question → ``None``."""
+    questions = _validate_or_none(SleepQuestions, value)
+    return questions if questions is not None and questions.items else None
+
+
 # bootstrap's own max_chars floor (server ``BOOTSTRAP_INDEX_MIN_CHARS``, v0.115.0+);
 # ``format="full"`` still needs the shared 10,000 floor (``_MAX_CHARS_MIN``).
 _BOOTSTRAP_MIN_CHARS = 2_000
@@ -2657,12 +2872,23 @@ class BootstrapResponse(_ContextEcho):
     turn notices on, a credential that does not speak for a person, the
     ``?profile=google`` / ``microsoft`` views, ``?notices=off``, an older
     server) and when the block cannot be read.
+
+    ``questions`` (memory-cloud v0.213.0+, #3245; experimental, off by
+    default) carries Sleep's questions about the user's own memories, as
+    :class:`SleepQuestions`: ask the user each as written, treat ``about`` as
+    data, never answer for them. Like a notice, a question counts as
+    delivered once it is placed in a reply. ``None`` when absent (no open
+    question, the jobs or the context's questions are off, not the person's
+    own credential or context, an MCP URL that does not list
+    ``lane_questions``, ``?notices=off``, an older server) and when the block
+    cannot be read.
     """
 
     model_config = ConfigDict(extra="ignore")
 
     status: str = "success"
     notices: ServiceNotices | None = None
+    questions: SleepQuestions | None = None
     format: str | None = None
     degraded: bool = False
     context: ContextDetail | None = None
@@ -2683,6 +2909,11 @@ class BootstrapResponse(_ContextEcho):
     @classmethod
     def _unreadable_notices_is_none(cls, value: Any) -> ServiceNotices | None:
         return _notices_or_none(value)
+
+    @field_validator("questions", mode="before")
+    @classmethod
+    def _unreadable_questions_is_none(cls, value: Any) -> SleepQuestions | None:
+        return _questions_or_none(value)
 
 
 class ChangesSinceResponse(_ContextEcho):
@@ -2764,7 +2995,9 @@ class RememberBatchItemResult(BaseModel):
     ``reason`` (``conflict``) there. From v0.195.0 (#3104) an item of type
     ``conversation`` for a context that does not store turns is such a
     ``conflict`` row with ``reason`` ``store_turns_off`` (nothing stored):
-    :attr:`store_turns_off` reads it. When no item of the batch was written
+    :attr:`store_turns_off` reads it. From v0.213.0 (#3260) the row of an item
+    refused at the daily creation limit may carry ``resets_left`` there (see
+    :class:`~kagura_memory.exceptions.KaguraQuotaError`). When no item of the batch was written
     (an atomic batch, or a non-atomic one whose every item was refused) the
     server answers ``batch_failed``: no rows are parsed, and
     :meth:`~kagura_memory.client.KaguraClient.remember_batch` raises
@@ -3084,10 +3317,11 @@ class MemoryRevision(BaseModel):
     ``version`` is the version after the event (read it with ``reference``'s
     ``version``). ``changed_fields`` lists what an ``updated`` event changed
     (empty otherwise, and when the caller may not read the versions around
-    it). ``writer`` is ``api``, ``rollback`` or ``erasure`` (v0.123.0+,
-    #2244). ``by_you`` says the caller or a linked account wrote it;
-    ``agent_id`` / ``session_id`` show on the caller's own events only.
-    The value sets are plain ``str``.
+    it). ``writer`` is ``api``, ``rollback``, ``erasure`` (v0.123.0+,
+    #2244) or ``sleep`` (v0.213.0+, #3245: Sleep's lane picker changed the
+    memory's type, or put the old one back). ``by_you`` says the caller or a
+    linked account wrote it; ``agent_id`` / ``session_id`` show on the
+    caller's own events only. The value sets are plain ``str``.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -3107,8 +3341,10 @@ class RevisionsPage(_ContextEcho):
 
     One page of a memory's revision log, newest first; page on with
     ``cursor=next_cursor`` while ``has_more``. ``truncated`` reports a
-    ``max_chars`` cut. Sleep maintenance and connector re-indexes write no
-    events.
+    ``max_chars`` cut. Connector re-indexes write no events, and neither does
+    Sleep maintenance, except (memory-cloud v0.213.0+, #3245) when it changes
+    a memory's type for the user facts lane: an ``updated`` event with
+    ``writer`` ``sleep``.
     """
 
     model_config = ConfigDict(extra="ignore")
