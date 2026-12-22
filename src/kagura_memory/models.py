@@ -41,6 +41,14 @@ _StrOrNone = Annotated[str | None, _fail_open(None)]
 _CountOrZero = Annotated[int, _fail_open(0)]
 _FlagOrFalse = Annotated[bool, _fail_open(False)]
 
+
+def _readable_states(value: Any) -> Any:
+    """Keep the ``str`` to ``str`` entries of a state map, ``None`` when there is none."""
+    if not isinstance(value, dict):
+        return value
+    return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)} or None
+
+
 # ---------------------------------------------------------------------------
 # Embedding model metadata
 # ---------------------------------------------------------------------------
@@ -320,8 +328,9 @@ class SearchConfig(BaseModel):
             ``sleep_topic_bundles`` mapped to ``on``, ``deployment_off``,
             ``sleep_off``, ``lane_off``, ``not_private`` or ``not_writable``
             (plain ``str``, so a newer value passes). A job that is switched
-            off has no key; ``None`` when every job is off, when the state
-            could not be read and from an older server. The switches, like
+            off has no key, and neither has one whose state is not a string;
+            ``None`` when every job is off, when no state could be read and
+            from an older server. The switches, like
             the caps, are not set through this SDK.
         content_chunks_enabled: The stored opt-in (memory-cloud v0.110.0+,
             #2015): long ``content`` (1,500+ characters) is embedded as chunk
@@ -374,7 +383,9 @@ class SearchConfig(BaseModel):
     user_fact_mark_state: str | None = None
     user_facts_lane_rows: _IntOrNone = None
     user_facts_lane_chars: _IntOrNone = None
-    sleep_jobs: Annotated[dict[str, str] | None, _fail_open(None)] = None
+    sleep_jobs: Annotated[
+        dict[str, str] | None, _fail_open(None), BeforeValidator(_readable_states)
+    ] = None
 
 
 class StoreTurnsBlock(BaseModel):
@@ -536,7 +547,8 @@ class UserFactsLaneStats(BaseModel):
     sends it only while the lane is on and a cap is set or (v0.213.0+) an
     experimental lane job is switched on, and never to an agent-bound
     credential. Every field is read fail-open: one that is absent or
-    unreadable is ``None``. Keys a newer server adds stay in ``model_extra``.
+    unreadable is ``None`` (``over_cap``: ``False``). Keys a newer server
+    adds stay in ``model_extra``.
 
     Attributes:
         rows: Rows the lane can return.
@@ -3319,7 +3331,9 @@ class MemoryRevision(BaseModel):
     (empty otherwise, and when the caller may not read the versions around
     it). ``writer`` is ``api``, ``rollback``, ``erasure`` (v0.123.0+,
     #2244) or ``sleep`` (v0.213.0+, #3245: Sleep's lane picker changed the
-    memory's type, or put the old one back). ``by_you`` says the caller or a
+    memory's type or put the old one back, or the user's yes to one of
+    Sleep's questions, given through an MCP client or the API, changed it; an
+    answer in the web UI is ``api``). ``by_you`` says the caller or a
     linked account wrote it; ``agent_id`` / ``session_id`` show on the
     caller's own events only. The value sets are plain ``str``.
     """

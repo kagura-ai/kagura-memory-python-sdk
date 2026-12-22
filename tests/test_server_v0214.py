@@ -371,6 +371,11 @@ def test_unreadable_context_fields_read_as_none(bad: Any) -> None:
     assert stats.topic_bundles is stats.topic_bundles_stale is None
 
 
+def test_an_unreadable_job_state_drops_only_that_job() -> None:
+    config = SearchConfig.model_validate({"sleep_jobs": {"a": "on", "b": None, "c": 1}})
+    assert config.sleep_jobs == {"a": "on"}
+
+
 def test_unreadable_lane_stats_do_not_fail_the_stats() -> None:
     parsed = ContextStats.model_validate({"total_memories": 1, "user_facts_lane": "text"})
     assert parsed.user_facts_lane is None
@@ -418,6 +423,38 @@ def test_cli_sleep_report_prints_withheld_only_when_sent() -> None:
     result, _ = _invoke(_report_reply(), "sleep", "report", CTX, REPORT)
     assert result.exit_code == 0, result.output
     assert "withheld" not in json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("types", "blobs", "has_more", "note"),
+    [
+        ([], {}, False, ""),
+        (["merge"], {}, True, ""),
+        # Nothing of these is undone, and a complete page needs no blob.
+        (["lane_evict", "bundle_drop"], {}, False, ""),
+        ([], {"importance_result": {"lane_select": {}}}, False, ""),
+        (["lane_pick"], {}, False, "lane picks or questions"),
+        (["lane_ask", "bundle_write"], {}, False, "lane picks or questions and topic bundles"),
+        ([], {"importance_result": {"lane_select": {}}}, True, "lane picks or questions"),
+        ([], {"consolidation_result": {"topic_bundle": {}}}, True, "topic bundles"),
+    ],
+)
+def test_cli_rollback_prompt_names_the_experimental_work_of_the_run_only(
+    types: list[str], blobs: dict[str, Any], has_more: bool, note: str
+) -> None:
+    reply = _report_reply(
+        report=sleep_report_detail_dict(REPORT, **blobs),
+        actions=[{"id": str(i), "phase": "p", "action_type": t} for i, t in enumerate(types)],
+        actions_has_more=has_more,
+    )
+    result, sent = _invoke(reply, "sleep", "rollback", CTX, REPORT)  # no input: aborts
+    assert result.exit_code == 1
+    assert len(sent) == 1  # the report only
+    assert "promotions, and archives." in result.output
+    if note:
+        assert f"archives. It also undoes any {note} of the run." in result.output
+    else:
+        assert "It also undoes" not in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -655,7 +692,15 @@ def test_new_models_are_exported() -> None:
         (RollbackSummary, ["``lane_answers_kept``", "v0.213.0"]),
         (MemoryRevision, ["``sleep``", "v0.213.0"]),
         (RevisionsPage, ["``sleep``"]),
-        (KaguraError, ['``details["argument"]``', '``details["example"]``', "v0.212.0"]),
+        (
+            KaguraError,
+            [
+                '``details.get("argument")``',
+                '``details.get("example")``',
+                "Others carry neither",
+                "v0.212.0",
+            ],
+        ),
         (KaguraQuotaError, ['``details["resets_left"]``', "v0.213.0"]),
         (WorkspaceClient.list_operation_history, ["``workspace.daily_limit_reset``", "v0.213.0"]),
     ],

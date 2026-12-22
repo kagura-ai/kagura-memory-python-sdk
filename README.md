@@ -680,8 +680,9 @@ MCP refusal carries `help`, the next step, and a server failure `cause` (`timeou
 `service_unavailable`, `internal_error`), `correlation_id`, `retryable` and, for a write,
 `outcome: "unknown"` with the read that shows whether it took effect; `KaguraError` exposes
 these as the `help`, `cause`, `correlation_id`, `retryable` and `outcome` properties. From
-memory-cloud 0.212.0 a refused argument is named in `details["argument"]`, and for a date
-`details["example"]` shows a valid call. A memory
+memory-cloud 0.212.0 some refusals, those of date arguments and most `limit` / `max_chars` /
+`cursor` ones, name the argument in `details.get("argument")`; for a date,
+`details.get("example")` shows a valid call. Others carry neither. A memory
 over 1 MB is a plain `KaguraError` with `code == "payload_too_large"` and `limit` / `actual` in
 `details` (memory-cloud 0.108.0+; REST keeps `429 QUOTA-001`).
 
@@ -704,8 +705,10 @@ and the REST clients alike. All four are `KaguraError` subclasses:
   when it sends them. `create_context` checks the cap through `list_contexts` before it calls
   the server, so that refusal has `quota_type`, `current` and `limit` but no `required_plan`.
   `details` holds every field the server sent, including those without an attribute, such as
-  the embedding-spend cap's `cap_usd`, or `resets_left` and `reset_hint` on a `memories_per_day`
-  refusal where the deployment offers daily limit resets (memory-cloud 0.213.0+).
+  the embedding-spend cap's `cap_usd`. Where the deployment offers daily limit resets
+  (memory-cloud 0.213.0+), a `memories_per_day` refusal may also have `resets_left` and
+  `reset_hint`, while the workspace is eligible (its plan, and the first days after the owner's
+  registration).
   `retry_after` is the number of seconds until the quota resets, taken from `Retry-After` or
   derived from `resets_at`. It is `None` for a count cap, because waiting does not free one.
   On `KaguraClient`, an HTTP-level 429 still raises `KaguraRateLimitError`. That includes the
@@ -1713,7 +1716,7 @@ scope the server lists, `memory:admin` and `memory:delete` included.
 | Secret put / fetch / list / revoke-grant / delete / audit-verify | `SecretClient` | REST API (age, local decrypt) | API Key / OAuth |
 | Account erasure (GDPR Art.17 / APPI) | — | Web UI only | Session |
 
-Context deletion is a **soft delete** available via `KaguraClient.delete_context()` and `kagura context delete` (the CLI prompts for confirmation). Account erasure (GDPR Art.17 / APPI) is intentionally Web UI only — it is irreversible and requires session authentication and confirmation. `kagura sleep rollback` runs over the MCP API Key but is itself destructive (reverses edge creation, merges, importance updates, promotions, and archives) and the CLI requires `--yes` to skip the interactive confirmation. The server commits per-action without a Saga, so a 5xx response after partial success means SOME actions may have been reversed before the error surfaced — re-run `kagura sleep report` to inspect the post-failure state.
+Context deletion is a **soft delete** available via `KaguraClient.delete_context()` and `kagura context delete` (the CLI prompts for confirmation). Account erasure (GDPR Art.17 / APPI) is intentionally Web UI only — it is irreversible and requires session authentication and confirmation. `kagura sleep rollback` runs over the MCP API Key but is itself destructive (reverses edge creation, merges, importance updates, promotions, and archives; from memory-cloud 0.213.0 also the experimental lane picks, open questions and topic bundles) and the CLI requires `--yes` to skip the interactive confirmation. A run with lane actions needs the person's own credential: an agent-bound, delegated or connector key gets `permission_denied` with `details["reason"] == "own_credential_required"`, and nothing is changed. The server commits per-action without a Saga, so a 5xx response after partial success means SOME actions may have been reversed before the error surfaced — re-run `kagura sleep report` to inspect the post-failure state.
 
 ## Development
 

@@ -163,6 +163,7 @@ _STALE_PHRASES = [
     "tools on v0.210.0",
     # memory-cloud v0.212.0 (#3245): a context may set its own lane row cap (1-20).
     "up to two memories about",
+    "up to two rows of the `results` shape",
     # memory-cloud v0.213.0 (#3245): Sleep's lane picker writes revision events.
     "Sleep maintenance and connector re-indexes write no",
 ]

@@ -498,8 +498,9 @@ _PRINTED_WHEN_SENT: dict[type[BaseModel], tuple[str, ...]] = {
 def _without_unsent(reply: BaseModel, dumped: dict[str, Any]) -> dict[str, Any]:
     """``dumped`` (``reply.model_dump``) less the ``_PRINTED_WHEN_SENT`` fields not sent.
 
-    A field the server sent in a shape the SDK cannot read (``None``) is left
-    out too. Nested models are covered; lists are not (none holds one).
+    A field that reads ``None`` because the SDK cannot read what the server
+    sent is left out too; an unreadable ``RollbackSummary`` counter reads, and
+    prints, 0. Nested models are covered; lists are not (none holds one).
     """
     for name in _PRINTED_WHEN_SENT.get(type(reply), ()):
         if name not in reply.model_fields_set or getattr(reply, name) is None:
@@ -2642,6 +2643,24 @@ def sleep_report(context_id, report_id, actions_cursor, actions_limit):
     _run_client_command(_op, context_id=None, needs_context=False)
 
 
+def _experimental_undo_note(detail: SleepReportDetail) -> str:
+    """What a rollback of this run also undoes of the experimental Sleep jobs, or ``""``.
+
+    Read from the fetched page of actions and, when the run has more, from
+    the blobs in which the two phases report (memory-cloud#3245).
+    """
+    types = {action.action_type for action in detail.actions}
+    more = detail.actions_has_more
+    undone = []
+    if types & {"lane_pick", "lane_ask"} or (
+        more and "lane_select" in (detail.importance_result or {})
+    ):
+        undone.append("lane picks or questions")
+    if "bundle_write" in types or (more and "topic_bundle" in (detail.consolidation_result or {})):
+        undone.append("topic bundles")
+    return f" It also undoes any {' and '.join(undone)} of the run." if undone else ""
+
+
 @sleep.command(name="rollback")
 @click.argument("context_id")
 @click.argument("report_id")
@@ -2674,7 +2693,7 @@ def sleep_rollback(context_id, report_id, yes):
                     f"Roll back sleep run {report_id}? "
                     f"Started {detail.started_at}, {detail.action_count} action(s). "
                     "This reverses edge creation, merges, importance updates, "
-                    "promotions, archives, and lane picks, questions and topic bundles.",
+                    f"promotions, and archives.{_experimental_undo_note(detail)}",
                     abort=True,
                 )
             result = await client.rollback_sleep_run(context_id=context_id, report_id=report_id)

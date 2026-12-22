@@ -1306,6 +1306,9 @@ class KaguraClient:
               2,000 characters. References to stored memories, not a memory:
               read one with :meth:`reference`. Only on the person's own
               credential, never at ``"minimal"``; absent when there is none.
+              Also absent with any ``filters``, with ``order="date"``, with
+              ``context_ids``, on a ``degraded`` or empty recall, and when it
+              does not fit ``max_chars``.
             - Per result and per ``user_facts`` row, ``origin`` (v0.214.0+,
               #3288), in every ``verbosity``: whose record it is, when it is
               not the caller's own manual write. A plain ``str``, so take a
@@ -5525,9 +5528,10 @@ class KaguraClient:
         ``details`` everything but ``status`` / ``error`` / ``message`` —
         ``help`` (v0.78.0+) and, on a server failure, ``cause``,
         ``correlation_id``, ``retryable`` and for a write ``outcome``
-        (v0.82.0+), which :class:`KaguraError` exposes as properties. A
-        refused argument also has ``argument`` and, for a date, ``example``
-        there (v0.212.0+, #3246).
+        (v0.82.0+), which :class:`KaguraError` exposes as properties. Some
+        refusals, those of date arguments and most ``limit`` / ``max_chars``
+        / ``cursor`` ones, also name the ``argument`` there and, for a date,
+        give an ``example`` (v0.212.0+, #3246); others carry neither.
         """
         if result.get("status") != "error":
             return

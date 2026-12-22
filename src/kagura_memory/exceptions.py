@@ -42,10 +42,11 @@ class KaguraError(Exception):
             ``details``, or a JSON-RPC error's ``data``. Empty when the SDK
             raised the error itself or the server sent nothing more. The
             properties below read the MCP error-envelope fields from it.
-            When an MCP tool refused one argument, ``details["argument"]``
-            names it, and for a refused date ``details["example"]`` shows a
-            call with a valid value (memory-cloud v0.212.0+, #3246); read
-            both with ``.get()``, since other refusals carry neither.
+            From memory-cloud v0.212.0 (#3246) some MCP refusals, those of
+            date arguments and most ``limit`` / ``max_chars`` / ``cursor``
+            ones, name the argument in ``details.get("argument")``; for a
+            date, ``details.get("example")`` shows a valid call. Others
+            carry neither, so read both with ``.get()``.
     """
 
     def __init__(self, *args: object) -> None:
@@ -413,9 +414,11 @@ class KaguraQuotaError(KaguraError):
         resets_at: When a time-windowed quota resets (timezone-aware).
             Where the deployment offers daily creation limit resets
             (memory-cloud v0.213.0+, #3260; off by default), a
-            ``memories_per_day`` refusal also has ``details["resets_left"]``
-            and ``details["reset_hint"]``: how many the workspace owner has
-            left and what to do. A person uses one in the web UI; ``limit``
+            ``memories_per_day`` refusal may also have
+            ``details["resets_left"]`` and ``details["reset_hint"]``, while
+            the workspace is eligible (its plan, and the first days after
+            the owner's registration): how many the workspace owner has left
+            and what to do. A person uses one in the web UI; ``limit``
             includes those used today.
         gate: ``"quota"`` on server v0.75.0+, else ``None``.
         feature: The feature the cap belongs to, when it belongs to one.
