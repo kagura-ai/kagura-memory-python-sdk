@@ -1789,6 +1789,7 @@ class KaguraClient:
         *,
         tags: list[str] | None = None,
         tags_match: Literal["any", "all"] | None = None,
+        source_ref: str | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> MeasurementMetricList:
@@ -1809,6 +1810,10 @@ class KaguraClient:
                 has no tags, so it never matches.
             tags_match: ``"any"`` (server default) or ``"all"``; needs
                 ``tags``.
+            source_ref: Only observations stored with a memory of this
+                creation source: a memory's ``source_ref`` (see
+                :meth:`reference`), or ``"unknown"`` for memories without a
+                recorded one. A standalone observation matches neither.
             limit: Rows per page (server default 50, clamped to 1-100). It may
                 change between pages.
             cursor: ``next_cursor`` of the previous page: opaque, and valid
@@ -1833,6 +1838,8 @@ class KaguraClient:
             arguments["tags"] = tags
         if tags_match is not None:
             arguments["tags_match"] = tags_match
+        if source_ref is not None:
+            arguments["source_ref"] = source_ref
         if limit is not None:
             arguments["limit"] = limit
         if cursor is not None:
@@ -1851,6 +1858,7 @@ class KaguraClient:
         end: str | datetime | None = None,
         tags: list[str] | None = None,
         tags_match: Literal["any", "all"] | None = None,
+        source_ref: str | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> MeasurementList:
@@ -1879,6 +1887,10 @@ class KaguraClient:
                 has no tags, so it never matches.
             tags_match: ``"any"`` (server default) or ``"all"``; needs
                 ``tags``.
+            source_ref: Only observations stored with a memory of this
+                creation source: a memory's ``source_ref`` (see
+                :meth:`reference`), or ``"unknown"`` for memories without a
+                recorded one. A standalone observation matches neither.
             limit: Rows per page (server default 50, clamped to 1-100). It may
                 change between pages.
             cursor: ``next_cursor`` of the previous page: opaque, and valid
@@ -1921,6 +1933,8 @@ class KaguraClient:
             arguments["tags"] = tags
         if tags_match is not None:
             arguments["tags_match"] = tags_match
+        if source_ref is not None:
+            arguments["source_ref"] = source_ref
         if limit is not None:
             arguments["limit"] = limit
         if cursor is not None:
@@ -3156,7 +3170,15 @@ class KaguraClient:
             ``connector``, ``turns``, ``agent``, ``member``, ``unknown`` or
             ``sleep``, a plain ``str`` read as on :meth:`recall` (absent also
             from an older server). With ``version`` it describes who wrote
-            that version's text. ``memory["search_index"]`` — ``{searchable:
+            that version's text. ``memory["source_ref"]`` (v0.225.0+, #3346)
+            is the client registration that created the memory: an opaque
+            reference, the same for every memory that registration creates in
+            the workspace, or ``"unknown"`` when the server recorded none. It
+            is no user or client name and grants no access, an edit by
+            another client does not change it, and a client that registers
+            again gets a new one. List a source's memories with
+            :meth:`list_matching` or :meth:`list_memories`.
+            ``memory["search_index"]`` — ``{searchable:
             False, state}`` (memory-cloud v0.186.0+, #3033) — is present only
             while :meth:`recall` cannot find the memory yet: ``state`` is
             ``indexing`` (waiting for or in its embedding), ``retrying`` (the
@@ -4074,7 +4096,10 @@ class KaguraClient:
                 ``{gte|lte|gt|lt}``, ``created_after`` / ``created_before`` /
                 ``updated_after`` / ``updated_before`` (ISO 8601),
                 ``observed_after`` / ``observed_before`` (v0.127.0+),
-                ``source_uri_prefix``, ``trust_tier="trusted"``, and
+                ``source_uri_prefix``, ``trust_tier="trusted"``,
+                ``source_ref`` (v0.225.0+, #3346: a memory's ``source_ref``,
+                or ``"unknown"`` for memories without a recorded creation
+                source; :meth:`recall` refuses this filter), and
                 ``details.<key>`` — a scalar matched with its stored JSON type
                 (``2`` is not ``2.0`` or ``"2"``). The server refuses an
                 unknown filter (``validation_error``).
@@ -5577,6 +5602,7 @@ class KaguraClient:
         lon_min: float | None = None,
         lon_max: float | None = None,
         include_turns: bool | None = None,
+        source_ref: str | None = None,
     ) -> MemoryListResponse:
         """List memories with optional substring, facet, time-window and bbox filters.
 
@@ -5632,6 +5658,13 @@ class KaguraClient:
                 unless this is set or ``type`` is ``"conversation"``.
                 Keyword-only, sent only when not ``None``; an older server
                 ignores the parameter.
+            source_ref: Only memories of this creation source: another
+                item's ``source_ref``, or ``"unknown"`` for memories without a
+                recorded one (memory-cloud v0.225.0+, #3346). A reference
+                that matches nothing you can read is an empty page.
+                Keyword-only, sent only when not ``None``; an older server
+                ignores the parameter and returns an **unfiltered** page
+                (every item then reads ``source_ref=None``).
 
         Returns:
             :class:`MemoryListResponse` with ``memories`` (ordered per
@@ -5689,6 +5722,8 @@ class KaguraClient:
                 params[key] = bound
         if include_turns is not None:
             params["include_turns"] = include_turns
+        if source_ref is not None:
+            params["source_ref"] = source_ref
         return await self._rest_get(
             "/api/v1/memory/list",
             MemoryListResponse,

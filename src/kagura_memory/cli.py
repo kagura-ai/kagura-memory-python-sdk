@@ -1573,6 +1573,7 @@ def list_command(
       kagura list --filters '{"type": ["tech-debt"], "tags": ["status:open"]}'
       kagura list --filters '{"details.status": "open"}' --order-by created_at
       kagura list --order-by observed_at --direction asc --details
+      kagura list --filters '{"source_ref": "unknown"}'   # server v0.225.0+
     """
     filter_dict = _parse_json_object(filters, "--filters", '\'{"type": "task"}\'')
 
@@ -3052,9 +3053,13 @@ def measure_series(context_id, metric, period, agg, start, end):
 @click.option(
     "--tags-match", type=click.Choice(["any", "all"]), help="With --tags (server default any)"
 )
+@click.option(
+    "--source-ref",
+    help="Only observations stored with a memory of this creation source, or 'unknown'",
+)
 @click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
 @click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
-def measure_metrics(context_id, tags, tags_match, limit, cursor):
+def measure_metrics(context_id, tags, tags_match, source_ref, limit, cursor):
     """List what a context has recorded (server v0.225.0+).
 
     One row per exact (metric, unit) pair, with its count and latest value;
@@ -3072,6 +3077,7 @@ def measure_metrics(context_id, tags, tags_match, limit, cursor):
             context_id,
             tags=_parse_tags(tags),
             tags_match=tags_match,
+            source_ref=_blank_to_none(source_ref),
             limit=limit,
             cursor=cursor,
         )
@@ -3100,9 +3106,15 @@ def measure_metrics(context_id, tags, tags_match, limit, cursor):
 @click.option(
     "--tags-match", type=click.Choice(["any", "all"]), help="With --tags (server default any)"
 )
+@click.option(
+    "--source-ref",
+    help="Only observations stored with a memory of this creation source, or 'unknown'",
+)
 @click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
 @click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
-def measure_list(context_id, metric, unit, unit_mode, start, end, tags, tags_match, limit, cursor):
+def measure_list(
+    context_id, metric, unit, unit_mode, start, end, tags, tags_match, source_ref, limit, cursor
+):
     """List single observations, newest first (server v0.225.0+).
 
     Without filters the pages cover every retained observation: no default
@@ -3125,6 +3137,7 @@ def measure_list(context_id, metric, unit, unit_mode, start, end, tags, tags_mat
             end=end,
             tags=_parse_tags(tags),
             tags_match=tags_match,
+            source_ref=_blank_to_none(source_ref),
             limit=limit,
             cursor=cursor,
         )

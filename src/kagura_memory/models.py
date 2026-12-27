@@ -830,6 +830,12 @@ class MemoryListItem(BaseModel):
     written before v0.127.0 checked it is listed as stored when it has one of
     the two shapes, so it may name no real day (``2024-02-30``); any other
     text is response drift (``KaguraResponseError``).
+
+    ``source_ref`` (memory-cloud v0.225.0+, #3346) is the client registration
+    that created the memory, an opaque reference that is stable within the
+    workspace, or ``"unknown"`` when the server recorded none (every memory
+    older than the feature). An edit by another client does not change it. It
+    names nobody and grants nothing. ``None`` on an older server.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -843,6 +849,7 @@ class MemoryListItem(BaseModel):
     updated_at: datetime
     location: MemoryListItemLocation | None = None
     observed_at: str | None = None
+    source_ref: _StrOrNone = None
 
     @field_validator("observed_at")
     @classmethod
@@ -3049,7 +3056,8 @@ class ListMatchingResponse(_ContextEcho):
     do: ``memory_id``, ``summary``, ``type``, ``importance``, ``scope``,
     ``tags``, ``delivery_mode``, ``source_type``, ``created_at``,
     ``updated_at``, ``version`` (v0.113.0+), ``observed_at`` when set
-    (v0.127.0+) and ``details`` with ``include_details``. ``truncated`` /
+    (v0.127.0+), ``source_ref`` (v0.225.0+, #3346; ``"unknown"`` when none was
+    recorded) and ``details`` with ``include_details``. ``truncated`` /
     ``details_omitted`` report a ``max_chars`` cut (``details`` goes first).
     """
 

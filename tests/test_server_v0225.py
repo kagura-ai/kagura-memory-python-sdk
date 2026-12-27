@@ -9,6 +9,10 @@ idempotency_key=)`` stores both in one transaction, the reply carries
 ``measurement_ids`` (and ``replayed``), the two lists filter by the parent's
 tags and an observation names its ``memory_id``.
 
+**Creation source** (memory-cloud#3346). ``source_ref`` on ``reference``'s
+memory and on both memory lists, ``"unknown"`` when none was recorded, and a
+filter on the lists and the two measurement lists. ``recall`` has none.
+
 Every optional argument is sent only when set, so an older server never sees
 it; an older server has no such tools and answers "tool not found".
 """
@@ -33,6 +37,7 @@ from kagura_memory import (
     KaguraResponseError,
     MeasurementList,
     MeasurementMetricList,
+    MemoryListItem,
 )
 from kagura_memory.cli import main
 from tests.conftest import kagura_client_on
@@ -41,6 +46,7 @@ CTX = "11111111-2222-3333-4444-555555555555"
 MEM = "aaaaaaaa-0000-0000-0000-000000000001"
 OBS = "cccccccc-0000-0000-0000-000000000001"
 KEY = "weigh-in-2026-12-20"
+SOURCE = "msrc_0123456789ABCDEFGHIJab"
 CURSOR = "WzEsIm8iLCIwMTIzNDU2Nzg5YWJjZGVmIl0"
 
 METRICS_PAGE: dict[str, Any] = {
@@ -168,11 +174,14 @@ async def test_observation_filters_go_as_given() -> None:
             end="2026-12-31T00:00:00Z",
             tags=["health", "morning"],
             tags_match="all",
+            source_ref=SOURCE,
             limit=100,
             cursor=CURSOR,
         )
     async with kagura_client_on(_handler(METRICS_PAGE, sent)) as client:
-        await client.list_measurement_metrics(CTX, tags=["health"], limit=5, cursor=CURSOR)
+        await client.list_measurement_metrics(
+            CTX, tags=["health"], source_ref="unknown", limit=5, cursor=CURSOR
+        )
     assert sent[0]["arguments"] == {
         "context_id": CTX,
         "metric": "weight",
@@ -182,12 +191,14 @@ async def test_observation_filters_go_as_given() -> None:
         "end": "2026-12-31T00:00:00Z",
         "tags": ["health", "morning"],
         "tags_match": "all",
+        "source_ref": SOURCE,
         "limit": 100,
         "cursor": CURSOR,
     }
     assert sent[1]["arguments"] == {
         "context_id": CTX,
         "tags": ["health"],
+        "source_ref": "unknown",
         "limit": 5,
         "cursor": CURSOR,
     }
@@ -278,11 +289,16 @@ def test_measure_metrics_command(monkeypatch: pytest.MonkeyPatch) -> None:
     result = CliRunner().invoke(
         main,
         ["measure", "metrics", CTX, "--tags", "health, morning", "--tags-match", "all"]
-        + ["--limit", "2", "--cursor", CURSOR],
+        + ["--source-ref", SOURCE, "--limit", "2", "--cursor", CURSOR],
     )
     assert result.exit_code == 0, result.output
     client.list_measurement_metrics.assert_awaited_once_with(
-        CTX, tags=["health", "morning"], tags_match="all", limit=2, cursor=CURSOR
+        CTX,
+        tags=["health", "morning"],
+        tags_match="all",
+        source_ref=SOURCE,
+        limit=2,
+        cursor=CURSOR,
     )
     printed = json.loads(result.output)
     assert printed["next_cursor"] == CURSOR
@@ -307,6 +323,7 @@ def test_measure_list_command(monkeypatch: pytest.MonkeyPatch) -> None:
         end="2026-12-31T00:00:00Z",
         tags=["health"],
         tags_match=None,
+        source_ref=None,
         limit=10,
         cursor=None,
     )
@@ -474,6 +491,62 @@ def test_remember_command_refuses_bad_observations(value: str, message: str) -> 
 
 
 # ---------------------------------------------------------------------------
+# Creation source (#3346)
+# ---------------------------------------------------------------------------
+
+ITEM: dict[str, Any] = {
+    "id": MEM,
+    "summary": "A memory",
+    "type": "note",
+    "scope": "working",
+    "importance": 0.5,
+    "created_at": "2026-12-20T07:00:00Z",
+    "updated_at": "2026-12-20T07:00:00Z",
+}
+
+
+@pytest.mark.asyncio
+async def test_list_memories_filters_by_source() -> None:
+    urls: list[httpx.URL] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        urls.append(request.url)
+        items = [{**ITEM, "source_ref": SOURCE}, {**ITEM, "source_ref": "unknown"}, ITEM]
+        return httpx.Response(200, json={"memories": items, "total": 3, "has_more": False})
+
+    async with kagura_client_on(handle) as client:
+        page = await client.list_memories(CTX, source_ref=SOURCE)
+        await client.list_memories(CTX)
+    assert urls[0].path == "/api/v1/memory/list"
+    assert urls[0].params["source_ref"] == SOURCE
+    assert "source_ref" not in urls[1].params
+    assert [item.source_ref for item in page.memories] == [SOURCE, "unknown", None]
+
+
+@pytest.mark.asyncio
+async def test_list_matching_passes_the_filter_and_the_field() -> None:
+    sent: list[dict[str, Any]] = []
+    row = {"memory_id": MEM, "summary": "A memory", "source_ref": "unknown"}
+    reply = {"status": "success", "memories": [row], "count": 1, "total": 1, "has_more": False}
+    async with kagura_client_on(_handler(reply, sent)) as client:
+        page = await client.list_matching(CTX, filters={"source_ref": "unknown"})
+    assert sent[0]["arguments"]["filters"] == {"source_ref": "unknown"}
+    assert page.memories[0]["source_ref"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_reference_returns_the_source_as_sent() -> None:
+    reply = {"status": "success", "memory": {"memory_id": MEM, "source_ref": SOURCE}}
+    async with kagura_client_on(_handler(reply, [])) as client:
+        memory = (await client.reference(CTX, MEM))["memory"]
+    assert memory["source_ref"] == SOURCE
+
+
+def test_recall_takes_no_source_argument() -> None:
+    assert "source_ref" not in inspect.signature(KaguraClient.recall).parameters
+
+
+# ---------------------------------------------------------------------------
 # Exports, docstrings and help
 # ---------------------------------------------------------------------------
 
@@ -502,6 +575,10 @@ def test_new_models_are_exported() -> None:
             ["#3345", "``measurement_ids``", "``replayed: true``", "idempotency_key_reused"],
         ),
         (KaguraClient.remember_batch, ["refuses an item that carries one"]),
+        (KaguraClient.reference, ['``memory["source_ref"]``', "#3346", '``"unknown"``']),
+        (KaguraClient.list_matching, ["``source_ref``", "#3346", ":meth:`recall` refuses"]),
+        (KaguraClient.list_memories, ["#3346", "**unfiltered** page"]),
+        (MemoryListItem, ["``source_ref``", "v0.225.0", "grants nothing"]),
     ],
     ids=lambda v: getattr(v, "__qualname__", "terms"),
 )
