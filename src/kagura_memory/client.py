@@ -369,8 +369,8 @@ class KaguraClient:
                 ``?tools=a,b`` (v0.73.0+) and ``?add_tools=a,b`` (v0.129.0+)
                 choose what ``tools/list`` (:meth:`get_tool_definitions`)
                 returns: a bare URL lists the ``core`` profile on
-                memory-cloud 0.93.0+ (22 tools on 0.214.0, memory-cloud#1849)
-                and ``?profile=full`` every tool (75). A profile is a view,
+                memory-cloud 0.93.0+ (22 tools on 0.225.0, memory-cloud#1849)
+                and ``?profile=full`` every tool (77). A profile is a view,
                 not an authorization boundary — ``tools/call`` reaches an
                 unlisted tool, so the methods here keep working on a
                 ``core`` or ``full`` URL — except that :meth:`recall`'s
@@ -3058,8 +3058,8 @@ class KaguraClient:
 
         The list is the view the MCP URL's query selects, not every tool: on
         memory-cloud 0.93.0+ a bare URL lists the ``core`` profile (22 tools
-        on 0.214.0, memory-cloud#1849), ``?profile=full`` lists all of them
-        (75), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
+        on 0.225.0, memory-cloud#1849), ``?profile=full`` lists all of them
+        (77), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
         memory-cloud#2354) and ``?tools=a,b`` is an allowlist. A profile is
         a view, not an authorization boundary: a tool left out of the list
         stays callable, so every method of this client works whatever it

@@ -166,6 +166,12 @@ _STALE_PHRASES = [
     "up to two rows of the `results` shape",
     # memory-cloud v0.213.0 (#3245): Sleep's lane picker writes revision events.
     "Sleep maintenance and connector re-indexes write no",
+    # 0.60.0: the SDK is checked against memory-cloud v0.225.0.
+    "Checked against memory-cloud up to **v0.214.0**",
+    # memory-cloud v0.225.0 (#3344) adds the two measurement lists: ?profile=full lists 77 tools.
+    "every tool (75)",
+    "tools on 0.214.0",
+    "tools on v0.214.0",
 ]
 
 
@@ -956,6 +962,39 @@ def test_compat_0_59_section() -> None:
         "Turnstile",
         "`phases`",
     ):
+        assert term in not_wrapped, f"the Not wrapped list lacks {term!r}"
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_60_section() -> None:
+    """The 0.60.0 section names its ceiling (memory-cloud v0.225.0), floors and omissions."""
+    section = _compat_sections()["0.60.0"]
+    assert _ceiling(section) == "0.225.0"
+    floors = _min_line(section)
+    for floor in (
+        "0.225.0 `list_measurement_metrics`, `list_measurements`",
+        "`remember(observations=, idempotency_key=)`",
+        "`MemoryListItem.source_ref`",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    for issue in ("3344", "3345", "3346"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks #{issue}"
+    for term in (
+        "nothing is merged or converted",
+        "no 365-day limit",
+        "`replayed: true`",
+        "idempotency_key_reused",
+        "stores the memory without the observations",
+        "returns an unfiltered page",
+        "`recall` refuses the filter",
+        "lists 77 (75 before)",
+        "No call was made",
+    ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    assert "**Passed through with no SDK change.**" in section
+    not_wrapped = section.split("**Not wrapped.**", 1)[1]
+    for term in ("/measurements/metrics", "`?profile=muse`"):
         assert term in not_wrapped, f"the Not wrapped list lacks {term!r}"
     assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
 

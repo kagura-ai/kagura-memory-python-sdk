@@ -3230,8 +3230,8 @@ def _default_context_option(ctx, param, value: str | None) -> str | None:
 # `--tool-profile` / `--add-tools` on `kagura setup claude|codex|hermes|openclaw` (#300).
 _TOOL_PROFILE_HELP = (
     "Add ?profile=NAME to the upstream MCP URL (server v0.73.0+): the tools tools/list "
-    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.214.0); 'full' "
-    "lists every tool (75); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
+    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.225.0); 'full' "
+    "lists every tool (77); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
     "without describe_tools and guide; 'write' (v0.195.0+) lists only remember, "
     "remember_batch, update_memory and forget. The server knows only these five "
     "(case-sensitive) and fails tools/list for any other name. A profile is a view, "
