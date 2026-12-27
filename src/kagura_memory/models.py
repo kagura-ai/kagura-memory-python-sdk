@@ -885,6 +885,14 @@ MeasurementAggregate = Literal["avg", "min", "max", "sum", "count", "last"]
 ``"last"`` is the most recent value in the bucket by ``measured_at``. Mirrors
 the server's ``VALID_AGGS``; echoed back as a plain ``str``."""
 
+MeasurementUnitMode = Literal["all", "unitless", "exact"]
+"""Unit selection of ``list_measurements`` (request side only, server v0.225.0+).
+
+``"all"``: any unit; ``"unitless"``: observations recorded without one;
+``"exact"``: the ``unit`` given, as recorded (case-sensitive, no alias, no
+conversion). Left out, the server reads ``"exact"`` when ``unit`` is given and
+``"all"`` otherwise. Mirrors the server's ``UNIT_MODES``."""
+
 
 class MeasurementResult(BaseModel):
     """One observation as stored by ``record_measurement``.
@@ -939,6 +947,73 @@ class MeasurementSeries(BaseModel):
     agg: str
     series: list[SeriesBucket] = Field(default_factory=list)
     count: int
+
+
+class MeasurementMetric(BaseModel):
+    """One exact ``(metric, unit)`` pair of a ``list_measurement_metrics`` page.
+
+    Units are never merged or converted: ``kg``, ``KG`` and no unit
+    (``unit=None``) are three rows. ``count`` and the latest value cover the
+    observations of the pair the caller can read; of equal times the latest is
+    the one with the highest id.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    metric: str
+    unit: str | None = None
+    count: int
+    latest_value: float
+    latest_measured_at: datetime
+
+
+class MeasurementMetricList(BaseModel):
+    """One page of ``list_measurement_metrics`` (memory-cloud v0.225.0+, #3344).
+
+    ``count`` is the number of rows on this page, not of observations. While
+    ``has_more`` is true, pass ``next_cursor`` back as ``cursor``.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str = "success"
+    metrics: list[MeasurementMetric]
+    count: int
+    has_more: bool
+    next_cursor: str | None = None
+
+
+class MeasurementObservation(BaseModel):
+    """One raw observation of a ``list_measurements`` page.
+
+    ``unit`` is ``None`` for one recorded without a unit. The free-form
+    ``details`` of :meth:`KaguraClient.record_measurement` are not returned.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    metric: str
+    value: float
+    unit: str | None = None
+    measured_at: datetime
+
+
+class MeasurementList(BaseModel):
+    """One page of ``list_measurements`` (memory-cloud v0.225.0+, #3344).
+
+    Newest first; equal times by descending id. ``count`` is the number of
+    rows on this page. While ``has_more`` is true, pass ``next_cursor`` back
+    as ``cursor`` with the same filters.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str = "success"
+    measurements: list[MeasurementObservation]
+    count: int
+    has_more: bool
+    next_cursor: str | None = None
 
 
 # ---------------------------------------------------------------------------

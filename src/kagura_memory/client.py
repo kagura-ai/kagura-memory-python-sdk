@@ -77,9 +77,12 @@ from .models import (
     ListOrderBy,
     ListTagsResponse,
     MeasurementAggregate,
+    MeasurementList,
+    MeasurementMetricList,
     MeasurementPeriod,
     MeasurementResult,
     MeasurementSeries,
+    MeasurementUnitMode,
     MemoryListResponse,
     MemoryStatsResponse,
     RecallOrder,
@@ -156,6 +159,18 @@ def _validate_metric(metric: object) -> None:
         raise ValueError(f"metric must be a non-empty string, got {metric!r}")
     if len(metric) > _METRIC_MAX_LEN:
         raise ValueError(f"metric must be at most {_METRIC_MAX_LEN} characters, got {len(metric)}")
+
+
+def _validate_unit(unit: object) -> None:
+    """Reject a unit the server would reject (non-empty, <= 32 chars).
+
+    Raises:
+        ValueError: If ``unit`` is not a non-empty string within the cap.
+    """
+    if not isinstance(unit, str) or not unit or len(unit) > _UNIT_MAX_LEN:
+        raise ValueError(
+            f"unit must be a non-empty string of at most {_UNIT_MAX_LEN} characters, got {unit!r}"
+        )
 
 
 def _validate_measurement_value(value: object) -> None:
@@ -1618,7 +1633,8 @@ class KaguraClient:
         lane is append-only — nothing is upserted, so recording the same point
         twice stores two rows, and there is no delete tool. Store raw numbers
         here (weight, revenue, reps) and prose such as "hit goal weight" with
-        :meth:`remember`. Read a series back with :meth:`recall_series`.
+        :meth:`remember`. Read a series back with :meth:`recall_series`, or
+        its single values with :meth:`list_measurements` (v0.225.0+).
 
         Requires memory-cloud server v0.54.0+ (#1333); older servers return
         an MCP "tool not found". Retention: from server v0.55.0 (#1355) an
@@ -1655,13 +1671,8 @@ class KaguraClient:
         """
         _validate_metric(metric)
         _validate_measurement_value(value)
-        if unit is not None and (
-            not isinstance(unit, str) or not unit or len(unit) > _UNIT_MAX_LEN
-        ):
-            raise ValueError(
-                f"unit must be a non-empty string of at most {_UNIT_MAX_LEN} characters, "
-                f"got {unit!r}"
-            )
+        if unit is not None:
+            _validate_unit(unit)
 
         arguments: dict[str, Any] = {"context_id": context_id, "metric": metric, "value": value}
         if measured_at is not None:
@@ -1734,6 +1745,128 @@ class KaguraClient:
             arguments["end"] = _iso_arg(end)
         result = await self._call_tool_checked("recall_series", arguments)
         return parse_response(MeasurementSeries, result, operation="recall_series")
+
+    async def list_measurement_metrics(
+        self,
+        context_id: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> MeasurementMetricList:
+        """List what a context has recorded: one row per exact (metric, unit) pair.
+
+        Calls the ``list_measurement_metrics`` MCP tool (memory-cloud
+        v0.225.0+, #3344); an older server answers "tool not found"
+        (``KaguraError``). Rows are sorted by metric, then unit, in byte order
+        (``B`` before ``a``), unitless first. Units are never merged or
+        converted. Read single values with :meth:`list_measurements` and time
+        buckets of one metric with :meth:`recall_series`.
+
+        Args:
+            context_id: Target context UUID.
+            limit: Rows per page (server default 50, clamped to 1-100). It may
+                change between pages.
+            cursor: ``next_cursor`` of the previous page: opaque, and valid
+                for the same context only.
+
+        Returns:
+            :class:`~kagura_memory.models.MeasurementMetricList`; call again
+            with ``cursor=result.next_cursor`` while ``result.has_more``. A
+            context without observations is an empty page.
+
+        Raises:
+            KaguraNotFoundError: Context not found or not accessible. Access
+                is checked on every page, before the cursor is read.
+            KaguraResponseError: The success payload did not match
+                :class:`~kagura_memory.models.MeasurementMetricList`
+                (``operation="list_measurement_metrics"``).
+            KaguraError: Other server-side error, e.g. ``validation_error``
+                for a cursor of another context.
+        """
+        arguments: dict[str, Any] = {"context_id": context_id}
+        if limit is not None:
+            arguments["limit"] = limit
+        if cursor is not None:
+            arguments["cursor"] = cursor
+        result = await self._call_tool_checked("list_measurement_metrics", arguments)
+        return parse_response(MeasurementMetricList, result, operation="list_measurement_metrics")
+
+    async def list_measurements(
+        self,
+        context_id: str,
+        *,
+        metric: str | None = None,
+        unit: str | None = None,
+        unit_mode: MeasurementUnitMode | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> MeasurementList:
+        """List single observations, newest first, equal times by descending id.
+
+        Calls the ``list_measurements`` MCP tool (memory-cloud v0.225.0+,
+        #3344); an older server answers "tool not found" (``KaguraError``).
+        Without filters the pages cover every retained observation the caller
+        can read: there is no default window and no 365-day limit, unlike
+        :meth:`recall_series`, which aggregates one metric into time buckets.
+
+        Args:
+            context_id: Target context UUID.
+            metric: Exact series name (1-64 chars). Omit for every metric.
+            unit: Exact unit as recorded (1-32 chars): case-sensitive, no
+                alias, no conversion.
+            unit_mode: ``"all"``, ``"unitless"`` (recorded without a unit) or
+                ``"exact"`` (needs ``unit``). Omit for ``"exact"`` when
+                ``unit`` is given, else ``"all"``. The server refuses a
+                combination that does not fit (``validation_error``).
+            start: Window start, inclusive, as an ISO 8601 string or a
+                ``datetime`` (naive = UTC). Omit for no lower bound.
+            end: Window end, exclusive (naive = UTC). Omit for no upper bound.
+            limit: Rows per page (server default 50, clamped to 1-100). It may
+                change between pages.
+            cursor: ``next_cursor`` of the previous page: opaque, and valid
+                for the same context and filters only, so repeat them with it.
+
+        Returns:
+            :class:`~kagura_memory.models.MeasurementList`; call again with
+            ``cursor=result.next_cursor`` and the same filters while
+            ``result.has_more``. No match is an empty page, not an error.
+
+        Raises:
+            ValueError: If ``metric`` is empty or over 64 characters, or
+                ``unit`` is empty or over 32 characters.
+            KaguraNotFoundError: Context not found or not accessible. Access
+                is checked on every page, before the cursor is read.
+            KaguraResponseError: The success payload did not match
+                :class:`~kagura_memory.models.MeasurementList`
+                (``operation="list_measurements"``).
+            KaguraError: Other server-side error, e.g. ``validation_error``
+                for ``start`` at or after ``end``, a ``unit_mode`` that does
+                not fit ``unit``, or a cursor of other filters.
+        """
+        if metric is not None:
+            _validate_metric(metric)
+        if unit is not None:
+            _validate_unit(unit)
+
+        arguments: dict[str, Any] = {"context_id": context_id}
+        if metric is not None:
+            arguments["metric"] = metric
+        if unit_mode is not None:
+            arguments["unit_mode"] = unit_mode
+        if unit is not None:
+            arguments["unit"] = unit
+        if start is not None:
+            arguments["start"] = _iso_arg(start)
+        if end is not None:
+            arguments["end"] = _iso_arg(end)
+        if limit is not None:
+            arguments["limit"] = limit
+        if cursor is not None:
+            arguments["cursor"] = cursor
+        result = await self._call_tool_checked("list_measurements", arguments)
+        return parse_response(MeasurementList, result, operation="list_measurements")
 
     async def load_pinned(
         self,

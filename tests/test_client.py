@@ -3713,6 +3713,8 @@ _ERROR_TRANSLATING_METHODS = [
     ("recall_nearby", lambda c: c.recall_nearby(context_id="c", lat=0.0, lon=0.0)),
     ("record_measurement", lambda c: c.record_measurement("c", "m", 1.0)),
     ("recall_series", lambda c: c.recall_series("c", "m")),
+    ("list_measurement_metrics", lambda c: c.list_measurement_metrics("c")),
+    ("list_measurements", lambda c: c.list_measurements("c")),
     ("load_pinned", lambda c: c.load_pinned(context_id="c")),
     ("list_contexts", lambda c: c.list_contexts()),
     ("explore", lambda c: c.explore(context_id="c", memory_id="m")),

@@ -1,0 +1,327 @@
+"""memory-cloud v0.225.0: measurement lists, attached observations, creation source.
+
+**Measurement lists** (memory-cloud#3344). ``list_measurement_metrics`` and
+``list_measurements`` (``mcp_server/tools/measurement.py``), keyset-paged by an
+opaque cursor bound to the context and the filters.
+
+Every optional argument is sent only when set, so an older server never sees
+it; an older server has no such tools and answers "tool not found".
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+import kagura_memory
+from kagura_memory import (
+    KaguraClient,
+    KaguraError,
+    KaguraNotFoundError,
+    KaguraResponseError,
+    MeasurementList,
+    MeasurementMetricList,
+)
+from kagura_memory.cli import main
+from tests.conftest import kagura_client_on
+
+CTX = "11111111-2222-3333-4444-555555555555"
+OBS = "cccccccc-0000-0000-0000-000000000001"
+CURSOR = "WzEsIm8iLCIwMTIzNDU2Nzg5YWJjZGVmIl0"
+
+METRICS_PAGE: dict[str, Any] = {
+    "status": "success",
+    "metrics": [
+        {
+            "metric": "weight",
+            "unit": None,
+            "count": 1,
+            "latest_value": 70.0,
+            "latest_measured_at": "2026-12-01T07:00:00Z",
+        },
+        {
+            "metric": "weight",
+            "unit": "kg",
+            "count": 42,
+            "latest_value": 71.2,
+            "latest_measured_at": "2026-12-20T07:00:00Z",
+        },
+    ],
+    "count": 2,
+    "has_more": True,
+    "next_cursor": CURSOR,
+}
+OBSERVATIONS_PAGE: dict[str, Any] = {
+    "status": "success",
+    "measurements": [
+        {
+            "id": OBS,
+            "metric": "weight",
+            "value": 71.2,
+            "unit": "kg",
+            "measured_at": "2026-12-20T07:00:00Z",
+        }
+    ],
+    "count": 1,
+    "has_more": False,
+    "next_cursor": None,
+}
+
+
+def _handler(reply: dict[str, Any], sent: list[dict[str, Any]]):
+    """An MCP endpoint that answers every ``tools/call`` with ``reply``."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body["method"] == "initialize":
+            result: dict[str, Any] = {"protocolVersion": "2025-03-26", "capabilities": {}}
+        else:
+            if body["method"] == "tools/call":
+                sent.append(body["params"])
+            result = {"content": [{"type": "text", "text": json.dumps(reply)}]}
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": body.get("id"), "result": result},
+            headers={"mcp-session-id": "s-1"},
+        )
+
+    return handle
+
+
+def _cli_client(monkeypatch: pytest.MonkeyPatch, **returns: Any) -> AsyncMock:
+    """Patch the CLI's ``KaguraClient`` with a mock whose methods return ``returns``."""
+    client = AsyncMock()
+    for name, value in returns.items():
+        getattr(client, name).return_value = value
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "kagura_memory.cli.load_config",
+        lambda: {"api_key": "key", "mcp_url": "https://test.com/mcp", "context_id": CTX},
+    )
+    monkeypatch.setattr("kagura_memory.cli.KaguraClient", lambda *a, **k: client)
+    return client
+
+
+# ---------------------------------------------------------------------------
+# Measurement lists (#3344)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_metrics_are_one_row_per_exact_pair() -> None:
+    sent: list[dict[str, Any]] = []
+    async with kagura_client_on(_handler(METRICS_PAGE, sent)) as client:
+        page = await client.list_measurement_metrics(CTX)
+    assert sent == [{"name": "list_measurement_metrics", "arguments": {"context_id": CTX}}]
+    assert isinstance(page, MeasurementMetricList)
+    assert [(row.metric, row.unit, row.count) for row in page.metrics] == [
+        ("weight", None, 1),
+        ("weight", "kg", 42),
+    ]
+    assert page.metrics[1].latest_value == 71.2
+    assert page.metrics[1].latest_measured_at == datetime(2026, 12, 20, 7, tzinfo=UTC)
+    assert (page.count, page.has_more, page.next_cursor) == (2, True, CURSOR)
+
+
+@pytest.mark.asyncio
+async def test_observations_without_filters_send_the_context_only() -> None:
+    sent: list[dict[str, Any]] = []
+    async with kagura_client_on(_handler(OBSERVATIONS_PAGE, sent)) as client:
+        page = await client.list_measurements(CTX)
+    assert sent == [{"name": "list_measurements", "arguments": {"context_id": CTX}}]
+    assert isinstance(page, MeasurementList)
+    row = page.measurements[0]
+    assert (row.id, row.metric, row.value, row.unit) == (OBS, "weight", 71.2, "kg")
+    assert row.measured_at == datetime(2026, 12, 20, 7, tzinfo=UTC)
+    assert (page.count, page.has_more, page.next_cursor) == (1, False, None)
+
+
+@pytest.mark.asyncio
+async def test_observation_filters_go_as_given() -> None:
+    """A ``datetime`` bound is ISO 8601 with its offset; a string passes untouched."""
+    sent: list[dict[str, Any]] = []
+    jst = timezone(timedelta(hours=9))
+    async with kagura_client_on(_handler(OBSERVATIONS_PAGE, sent)) as client:
+        await client.list_measurements(
+            CTX,
+            metric="weight",
+            unit="kg",
+            unit_mode="exact",
+            start=datetime(2026, 12, 1, tzinfo=jst),
+            end="2026-12-31T00:00:00Z",
+            limit=100,
+            cursor=CURSOR,
+        )
+    async with kagura_client_on(_handler(METRICS_PAGE, sent)) as client:
+        await client.list_measurement_metrics(CTX, limit=5, cursor=CURSOR)
+    assert sent[0]["arguments"] == {
+        "context_id": CTX,
+        "metric": "weight",
+        "unit": "kg",
+        "unit_mode": "exact",
+        "start": "2026-12-01T00:00:00+09:00",
+        "end": "2026-12-31T00:00:00Z",
+        "limit": 100,
+        "cursor": CURSOR,
+    }
+    assert sent[1]["arguments"] == {"context_id": CTX, "limit": 5, "cursor": CURSOR}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unit_mode", ["all", "unitless", "exact"])
+async def test_the_server_judges_unit_mode_against_unit(unit_mode: Any) -> None:
+    """``unit_mode`` goes as given: which ones take a ``unit`` is the server's rule."""
+    sent: list[dict[str, Any]] = []
+    async with kagura_client_on(_handler(OBSERVATIONS_PAGE, sent)) as client:
+        await client.list_measurements(CTX, unit_mode=unit_mode)
+    assert sent[0]["arguments"] == {"context_id": CTX, "unit_mode": unit_mode}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"metric": ""}, "metric must be a non-empty string"),
+        ({"metric": "m" * 65}, "at most 64"),
+        ({"unit": ""}, "unit must be a non-empty string"),
+        ({"unit": "u" * 33}, "at most 32"),
+    ],
+)
+async def test_metric_and_unit_are_checked_like_record_measurement(
+    kwargs: dict[str, Any], match: str
+) -> None:
+    sent: list[dict[str, Any]] = []
+    async with kagura_client_on(_handler(OBSERVATIONS_PAGE, sent)) as client:
+        with pytest.raises(ValueError, match=match):
+            await client.list_measurements(CTX, **kwargs)
+    assert sent == []
+
+
+_READS = [
+    ("list_measurement_metrics", lambda c, **kw: c.list_measurement_metrics(CTX, **kw)),
+    ("list_measurements", lambda c, **kw: c.list_measurements(CTX, **kw)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tool", "call"), _READS, ids=[name for name, _ in _READS])
+async def test_list_refusals_are_typed(tool: str, call: Any) -> None:
+    refused = {
+        "status": "error",
+        "error": "validation_error",
+        "message": f"cursor must be the next_cursor of a previous {tool} response "
+        "with the same context and filters",
+    }
+    async with kagura_client_on(_handler(refused, [])) as client:
+        with pytest.raises(KaguraError, match="next_cursor") as err:
+            await call(client, cursor="other")
+    assert err.value.code == "validation_error"
+
+    gone = {"status": "error", "error": "context_not_found", "message": "Context not found."}
+    async with kagura_client_on(_handler(gone, [])) as client:
+        with pytest.raises(KaguraNotFoundError, match=tool):
+            await call(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tool", "call"), _READS, ids=[name for name, _ in _READS])
+async def test_a_server_without_the_tool_is_an_error(tool: str, call: Any) -> None:
+    unknown = {"status": "error", "error": "unknown_tool", "message": f"Unknown tool: {tool}"}
+    async with kagura_client_on(_handler(unknown, [])) as client:
+        with pytest.raises(KaguraError, match="Unknown tool") as err:
+            await call(client)
+    assert err.value.code == "unknown_tool"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tool", "call"), _READS, ids=[name for name, _ in _READS])
+async def test_list_drift_is_a_response_error(tool: str, call: Any) -> None:
+    """A page without its rows is drift, never an empty page."""
+    reply = {"status": "success", "count": 0, "has_more": False, "next_cursor": None}
+    async with kagura_client_on(_handler(reply, [])) as client:
+        with pytest.raises(KaguraResponseError) as err:
+            await call(client)
+    assert err.value.operation == tool
+
+
+def test_measure_metrics_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _cli_client(
+        monkeypatch,
+        list_measurement_metrics=MeasurementMetricList.model_validate(METRICS_PAGE),
+    )
+    result = CliRunner().invoke(
+        main, ["measure", "metrics", CTX, "--limit", "2", "--cursor", CURSOR]
+    )
+    assert result.exit_code == 0, result.output
+    client.list_measurement_metrics.assert_awaited_once_with(CTX, limit=2, cursor=CURSOR)
+    printed = json.loads(result.output)
+    assert printed["next_cursor"] == CURSOR
+    assert printed["metrics"][0]["unit"] is None
+
+
+def test_measure_list_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _cli_client(
+        monkeypatch, list_measurements=MeasurementList.model_validate(OBSERVATIONS_PAGE)
+    )
+    args = ["measure", "list", CTX, "--metric", "weight", "--unit", "kg", "--unit-mode", "exact"]
+    args += ["--start", "2026-12-01T00:00:00Z", "--end", "2026-12-31T00:00:00Z", "--limit", "10"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    client.list_measurements.assert_awaited_once_with(
+        CTX,
+        metric="weight",
+        unit="kg",
+        unit_mode="exact",
+        start="2026-12-01T00:00:00Z",
+        end="2026-12-31T00:00:00Z",
+        limit=10,
+        cursor=None,
+    )
+    assert json.loads(result.output)["measurements"][0]["id"] == OBS
+
+
+@pytest.mark.parametrize("args", [["--limit", "0"], ["--limit", "101"], ["--unit-mode", "none"]])
+def test_measure_list_refuses_a_bad_option(args: list[str]) -> None:
+    result = CliRunner().invoke(main, ["measure", "list", CTX, *args])
+    assert result.exit_code == 2
+
+
+# ---------------------------------------------------------------------------
+# Exports, docstrings and help
+# ---------------------------------------------------------------------------
+
+
+def test_new_models_are_exported() -> None:
+    for name in (
+        "MeasurementUnitMode",
+        "MeasurementMetric",
+        "MeasurementMetricList",
+        "MeasurementObservation",
+        "MeasurementList",
+    ):
+        assert name in kagura_memory.__all__
+
+
+@pytest.mark.parametrize(
+    ("obj", "terms"),
+    [
+        (KaguraClient.list_measurement_metrics, ["v0.225.0", "#3344", "never merged"]),
+        (
+            KaguraClient.list_measurements,
+            ["v0.225.0", "#3344", "no default window", "same context and filters"],
+        ),
+    ],
+    ids=lambda v: getattr(v, "__qualname__", "terms"),
+)
+def test_docstrings_name_the_new_surface(obj: object, terms: list[str]) -> None:
+    doc = " ".join((inspect.getdoc(obj) or "").split())
+    missing = [term for term in terms if term not in doc]
+    assert not missing, f"{getattr(obj, '__qualname__', obj)} docstring lacks {missing}"

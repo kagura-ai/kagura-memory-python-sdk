@@ -78,6 +78,7 @@ from .models import (
     ListOrderBy,
     MeasurementAggregate,
     MeasurementPeriod,
+    MeasurementUnitMode,
     RecallOrder,
     RecallVerbosity,
     ResourceEventRequest,
@@ -2993,6 +2994,74 @@ def measure_series(context_id, metric, period, agg, start, end):
     async def _op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
         result = await client.recall_series(
             context_id=context_id, metric=metric, period=period, agg=agg, start=start, end=end
+        )
+        return result.model_dump(mode="json")
+
+    _run_client_command(_op, context_id=None, needs_context=False)
+
+
+@measure.command(name="metrics")
+@click.argument("context_id")
+@click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
+@click.option("--cursor", help="next_cursor of the previous page")
+def measure_metrics(context_id, limit, cursor):
+    """List what a context has recorded (server v0.225.0+).
+
+    One row per exact (metric, unit) pair, with its count and latest value;
+    units are never merged or converted. Page on with --cursor while has_more
+    is true.
+
+    \b
+    Examples:
+      kagura measure metrics <context-id>
+      kagura measure metrics <context-id> --limit 20 --cursor <next_cursor>
+    """
+
+    async def _op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
+        result = await client.list_measurement_metrics(context_id, limit=limit, cursor=cursor)
+        return result.model_dump(mode="json")
+
+    _run_client_command(_op, context_id=None, needs_context=False)
+
+
+@measure.command(name="list")
+@click.argument("context_id")
+@click.option("--metric", default=None, help="Exact series name. Default: every metric.")
+@click.option("--unit", default=None, help="Exact unit as recorded (case-sensitive).")
+@click.option(
+    "--unit-mode",
+    type=click.Choice(get_args(MeasurementUnitMode)),
+    default=None,
+    help="all, unitless (recorded without a unit) or exact (needs --unit). "
+    "Default: exact with --unit, else all.",
+)
+@click.option("--start", default=None, help="ISO 8601 start, inclusive (naive = UTC).")
+@click.option("--end", default=None, help="ISO 8601 end, exclusive (naive = UTC).")
+@click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
+@click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
+def measure_list(context_id, metric, unit, unit_mode, start, end, limit, cursor):
+    """List single observations, newest first (server v0.225.0+).
+
+    Without filters the pages cover every retained observation: no default
+    window and no 365-day limit, unlike `kagura measure series`. Page on with
+    --cursor and the same filters while has_more is true.
+
+    \b
+    Examples:
+      kagura measure list <context-id> --metric weight_kg --unit kg
+      kagura measure list <context-id> --unit-mode unitless --start 2026-09-01T00:00:00Z
+    """
+
+    async def _op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
+        result = await client.list_measurements(
+            context_id,
+            metric=metric,
+            unit=unit,
+            unit_mode=unit_mode,
+            start=start,
+            end=end,
+            limit=limit,
+            cursor=cursor,
         )
         return result.model_dump(mode="json")
 
