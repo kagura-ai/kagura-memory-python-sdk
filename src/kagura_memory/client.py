@@ -925,8 +925,11 @@ class KaguraClient:
                 with the same key and the same arguments returns the first
                 call's ids with ``replayed: true`` and stores nothing, for as
                 long as the memory exists (in the trash too), so reuse it
-                when the outcome of a call is unknown. A key belongs to the
-                caller and the context. Keyword-only.
+                when the outcome of a call is unknown. A repeat adds no links
+                either: when the first call was cut off right after storing,
+                check ``supersedes`` / ``linked_memory_ids`` with
+                :meth:`reference`. A key belongs to the caller and the
+                context. Keyword-only.
 
         Returns:
             API response with ``memory_id``, ``scope``, ``version`` (the

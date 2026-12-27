@@ -21,7 +21,7 @@ Which memory-cloud server each release of the kagura-memory SDK needs, and the n
 
 **Observations stored with a memory (memory-cloud [#3345](https://github.com/kagura-ai/memory-cloud/issues/3345)).** `remember(observations=[{metric, value, unit?, measured_at?}], idempotency_key=...)` stores the memory and 1-50 observations in one transaction. The reply adds `measurement_ids` in the order given. Each entry gets `record_measurement`'s local checks; that the two arguments need each other, the count and the form of the key (1-128 of `A-Z a-z 0-9 . _ : -`) are the server's to check.
 
-- **Repeating a call.** The same key with the same arguments returns the first call's ids with `replayed: true` and stores nothing, as long as the memory exists; with other arguments it is a `KaguraError` with `code == "idempotency_key_reused"`. The SDK never makes a key of its own.
+- **Repeating a call.** The same key with the same arguments returns the first call's ids with `replayed: true` and stores nothing, as long as the memory exists; with other arguments it is a `KaguraError` with `code == "idempotency_key_reused"`. A repeat adds no `supersedes` or linked edge that a first call cut off after storing did not get to create. The SDK never makes a key of its own.
 - **Reads.** `MeasurementObservation.memory_id` names the memory, `None` for a standalone observation. While the memory is in the trash its observations are left out of both lists and of `recall_series`. `tags` / `tags_match` on the two lists match the memory's current tags, so a standalone observation never matches.
 - **Not accepted** on an item of `remember_batch` or on a stored conversation turn.
 
