@@ -988,6 +988,8 @@ class MeasurementObservation(BaseModel):
 
     ``unit`` is ``None`` for one recorded without a unit. The free-form
     ``details`` of :meth:`KaguraClient.record_measurement` are not returned.
+    ``memory_id`` is the memory it was stored with (``observations`` of
+    :meth:`KaguraClient.remember`), ``None`` for a standalone one.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -997,6 +999,7 @@ class MeasurementObservation(BaseModel):
     value: float
     unit: str | None = None
     measured_at: datetime
+    memory_id: str | None = None
 
 
 class MeasurementList(BaseModel):

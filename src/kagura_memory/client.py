@@ -758,14 +758,17 @@ class KaguraClient:
         tags_normalize: bool = False,
         dedupe: DedupeMode | None = None,
         verbose: bool = False,
+        observations: list[dict[str, Any]] | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Call remember MCP tool.
 
-        ``observed_at``, ``tags_normalize``, ``dedupe`` and ``verbose`` are
-        keyword-only and sent only when set, so a server that predates one
-        never sees it. From memory-cloud v0.82.0 (#1742) a server refuses an
-        argument it does not declare (``KaguraError``, code
-        ``invalid_argument``); one before v0.82.0 ignores it.
+        ``observed_at``, ``tags_normalize``, ``dedupe``, ``verbose``,
+        ``observations`` and ``idempotency_key`` are keyword-only and sent
+        only when set, so a server that predates one never sees it. From
+        memory-cloud v0.82.0 (#1742) a server refuses an argument it does not
+        declare (``KaguraError``, code ``invalid_argument``); one before
+        v0.82.0 ignores it.
 
         Args:
             context_id: Context ID.
@@ -905,6 +908,25 @@ class KaguraClient:
                 prose the server sends only with ``verbose=true`` since
                 memory-cloud v0.93.0 (#1851). Sent only when ``True``.
                 Keyword-only.
+            observations: Numeric observations to store together with this
+                memory, all or nothing (memory-cloud v0.225.0+, #3345): 1-50
+                dicts ``{"metric", "value", "unit"?, "measured_at"?}``, with
+                :meth:`record_measurement`'s rules for each (``measured_at``
+                may be a ``datetime``; without one the observation takes the
+                memory's creation time). Needs ``idempotency_key``. They are
+                read back with :meth:`list_measurements` and
+                :meth:`recall_series`, and are hidden while the memory is in
+                the trash. Not accepted on a stored conversation turn, nor on
+                an item of :meth:`remember_batch`. A server before v0.82.0
+                stores the memory **without** them. Keyword-only.
+            idempotency_key: The caller's own key for this write, 1-128
+                characters of ``A-Z a-z 0-9 . _ : -``; required with
+                ``observations`` and refused without them. Repeating the call
+                with the same key and the same arguments returns the first
+                call's ids with ``replayed: true`` and stores nothing, for as
+                long as the memory exists (in the trash too), so reuse it
+                when the outcome of a call is unknown. A key belongs to the
+                caller and the context. Keyword-only.
 
         Returns:
             API response with ``memory_id``, ``scope``, ``version`` (the
@@ -955,6 +977,10 @@ class KaguraClient:
             ``duplicate_candidate`` one described there, with nothing
             written: check ``result["status"]``.
 
+            A write with ``observations`` adds ``measurement_ids`` (their
+            ids, in the order given) and, when it repeats an earlier call,
+            ``replayed: true`` (memory-cloud v0.225.0+, #3345).
+
             From memory-cloud v0.142.0 (#2615) a success may carry
             ``plan_headroom``: one entry per plan dimension at or above 80 %
             (``level`` ``"warning"``) or 95 % (``"critical"``) of its
@@ -981,7 +1007,11 @@ class KaguraClient:
                 characters; ``observed_at`` is not a form the server accepts,
                 or disagrees with ``details["observed_at"]`` (the server's
                 ``validation_error``); or ``dedupe`` is not ``"suggest"`` /
-                ``"check"`` / ``"off"``. Checked before any request.
+                ``"check"`` / ``"off"``; or an observation breaks a
+                :meth:`record_measurement` rule (the message names its
+                index). Checked before any request.
+            TypeError: ``observations`` is not a list, or an entry is not a
+                dict.
             KaguraCapacityLockedError: The workspace is over its Free
                 capacity (memory-cloud v0.99.0+); ``cleanup_url`` says where
                 to clean up.
@@ -1012,8 +1042,10 @@ class KaguraClient:
                 ``limit`` / ``actual`` in ``details``; older servers send an
                 untyped ``quota_exceeded``), or ``code ==
                 "dedupe_unavailable"`` when ``dedupe="check"`` could not embed
-                the summary (nothing written). Match ``code``, not the
-                message.
+                the summary (nothing written), or ``code ==
+                "idempotency_key_reused"`` when ``idempotency_key`` was
+                already used with other arguments (nothing written). Match
+                ``code``, not the message.
         """
         _validate_memory_tags(tags)
         details = _details_with_tool_trigger(details, tool_trigger)
@@ -1022,6 +1054,7 @@ class KaguraClient:
             _check_observed_at_agrees(observed, details, "details")
         if dedupe is not None and dedupe not in get_args(DedupeMode):
             raise ValueError(f"dedupe must be 'suggest', 'check' or 'off', got {dedupe!r}")
+        observation_args = None if observations is None else _observation_args(observations)
         arguments: dict[str, Any] = {
             "context_id": context_id,
             "summary": summary,
@@ -1059,6 +1092,10 @@ class KaguraClient:
             arguments["dedupe"] = dedupe
         if verbose:
             arguments["verbose"] = True
+        if observation_args is not None:
+            arguments["observations"] = observation_args
+        if idempotency_key is not None:
+            arguments["idempotency_key"] = idempotency_key
 
         return await self._call_tool_checked("remember", arguments)
 
@@ -1750,6 +1787,8 @@ class KaguraClient:
         self,
         context_id: str,
         *,
+        tags: list[str] | None = None,
+        tags_match: Literal["any", "all"] | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> MeasurementMetricList:
@@ -1760,14 +1799,20 @@ class KaguraClient:
         (``KaguraError``). Rows are sorted by metric, then unit, in byte order
         (``B`` before ``a``), unitless first. Units are never merged or
         converted. Read single values with :meth:`list_measurements` and time
-        buckets of one metric with :meth:`recall_series`.
+        buckets of one metric with :meth:`recall_series`. With a filter,
+        ``count`` and the latest value cover the matching observations.
 
         Args:
             context_id: Target context UUID.
+            tags: Only observations stored with a memory that has these tags
+                (its current ones, exact spelling). A standalone observation
+                has no tags, so it never matches.
+            tags_match: ``"any"`` (server default) or ``"all"``; needs
+                ``tags``.
             limit: Rows per page (server default 50, clamped to 1-100). It may
                 change between pages.
             cursor: ``next_cursor`` of the previous page: opaque, and valid
-                for the same context only.
+                for the same context and filters only, so repeat them with it.
 
         Returns:
             :class:`~kagura_memory.models.MeasurementMetricList`; call again
@@ -1781,9 +1826,13 @@ class KaguraClient:
                 :class:`~kagura_memory.models.MeasurementMetricList`
                 (``operation="list_measurement_metrics"``).
             KaguraError: Other server-side error, e.g. ``validation_error``
-                for a cursor of another context.
+                for a cursor of another context or other filters.
         """
         arguments: dict[str, Any] = {"context_id": context_id}
+        if tags is not None:
+            arguments["tags"] = tags
+        if tags_match is not None:
+            arguments["tags_match"] = tags_match
         if limit is not None:
             arguments["limit"] = limit
         if cursor is not None:
@@ -1800,6 +1849,8 @@ class KaguraClient:
         unit_mode: MeasurementUnitMode | None = None,
         start: str | datetime | None = None,
         end: str | datetime | None = None,
+        tags: list[str] | None = None,
+        tags_match: Literal["any", "all"] | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> MeasurementList:
@@ -1823,6 +1874,11 @@ class KaguraClient:
             start: Window start, inclusive, as an ISO 8601 string or a
                 ``datetime`` (naive = UTC). Omit for no lower bound.
             end: Window end, exclusive (naive = UTC). Omit for no upper bound.
+            tags: Only observations stored with a memory that has these tags
+                (its current ones, exact spelling). A standalone observation
+                has no tags, so it never matches.
+            tags_match: ``"any"`` (server default) or ``"all"``; needs
+                ``tags``.
             limit: Rows per page (server default 50, clamped to 1-100). It may
                 change between pages.
             cursor: ``next_cursor`` of the previous page: opaque, and valid
@@ -1861,6 +1917,10 @@ class KaguraClient:
             arguments["start"] = _iso_arg(start)
         if end is not None:
             arguments["end"] = _iso_arg(end)
+        if tags is not None:
+            arguments["tags"] = tags
+        if tags_match is not None:
+            arguments["tags_match"] = tags_match
         if limit is not None:
             arguments["limit"] = limit
         if cursor is not None:
@@ -4112,7 +4172,9 @@ class KaguraClient:
                 ``details={"tool_trigger": {...}}``), ``observed_at``
                 (memory-cloud v0.127.0+), ``context``, ``delivery_mode``,
                 ``linked_memory_ids``, ``linked_source_uris``,
-                ``supersedes`` — no SDK defaults are added. An item may
+                ``supersedes`` — no SDK defaults are added. ``observations``
+                and ``idempotency_key`` are for :meth:`remember` only: the
+                server refuses an item that carries one. An item may
                 repeat the batch's ``context_id`` but name no other. An
                 undeclared key fails that item (``invalid_argument``; a
                 whole atomic batch is refused). Items are sent as given,
@@ -6179,6 +6241,39 @@ _FORGET_DEFAULT_K = 10
 # describe_tools names / guide topics per call (server ``MAX_NAMES`` / ``MAX_TOPICS``).
 _DESCRIBE_MAX_NAMES = 20
 _GUIDE_MAX_TOPICS = 20
+
+
+def _observation_args(observations: Any) -> list[dict[str, Any]]:
+    """Render :meth:`KaguraClient.remember`'s ``observations`` for the wire.
+
+    Each entry gets :meth:`KaguraClient.record_measurement`'s own checks, and a
+    ``datetime`` ``measured_at`` becomes ISO 8601. How many there may be and
+    which keys one may carry stay the server's rules: other keys are sent as
+    given.
+
+    Raises:
+        TypeError: ``observations`` is not a list, or an entry is not a dict.
+        ValueError: An entry's ``metric``, ``value`` or ``unit`` is one
+            ``record_measurement`` refuses; the message names its index.
+    """
+    if not isinstance(observations, list):
+        raise TypeError(f"observations must be a list of dicts, got {type(observations).__name__}")
+    rendered: list[dict[str, Any]] = []
+    for index, entry in enumerate(observations):
+        if not isinstance(entry, dict):
+            raise TypeError(f"observations[{index}] must be a dict, got {type(entry).__name__}")
+        try:
+            _validate_metric(entry.get("metric"))
+            _validate_measurement_value(entry.get("value"))
+            if entry.get("unit") is not None:
+                _validate_unit(entry["unit"])
+        except ValueError as e:
+            raise ValueError(f"observations[{index}]: {e}") from None
+        row = {k: v for k, v in entry.items() if k not in ("unit", "measured_at") or v is not None}
+        if "measured_at" in row:
+            row["measured_at"] = _iso_arg(row["measured_at"])
+        rendered.append(row)
+    return rendered
 
 
 def _checked_batch_items(items: Any, context_id: str) -> list[dict[str, Any]]:

@@ -195,6 +195,30 @@ def _parse_json_object(
     return parsed
 
 
+_OBSERVATIONS_EXAMPLE = '\'[{"metric": "weight_kg", "value": 71.5, "unit": "kg"}]\''
+
+
+def _parse_observations(value: str | None) -> list[dict[str, Any]] | None:
+    """Parse ``--observations``, a JSON array of objects, or None if blank.
+
+    Raises:
+        click.UsageError: If the string is not valid JSON, or not an array of
+            objects.
+    """
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as e:
+        raise click.UsageError(f"Invalid JSON for --observations: {_exc_message(e)}") from e
+    if not isinstance(parsed, list) or not all(isinstance(entry, dict) for entry in parsed):
+        raise click.UsageError(
+            "--observations must be a JSON array of objects. "
+            f"Example: --observations {_OBSERVATIONS_EXAMPLE}"
+        )
+    return parsed
+
+
 def _parse_location(location: str | None) -> dict[str, Any] | None:
     """Parse ``lat,lon[,label]`` into a ``details.location`` payload, or None.
 
@@ -683,6 +707,17 @@ def doctor(profile, json_output):
     help="Store each tag under the context's established spelling; lint reports each "
     "mapping as tag_normalized (server v0.93.0+).",
 )
+@click.option(
+    "--observations",
+    help="Numeric observations stored with this memory, all or nothing, as a JSON array "
+    f"of 1-50 objects (metric, value, unit, measured_at): {_OBSERVATIONS_EXAMPLE}. "
+    "Needs --idempotency-key (server v0.225.0+).",
+)
+@click.option(
+    "--idempotency-key",
+    help="Your own key for a write with --observations: repeating the same command with "
+    "it prints the first call's ids (replayed: true) and stores nothing.",
+)
 def remember(
     context_id: str | None,
     summary: str,
@@ -700,6 +735,8 @@ def remember(
     observed_at: str | None,
     dedupe: DedupeMode | None,
     tags_normalize: bool,
+    observations: str | None,
+    idempotency_key: str | None,
 ) -> None:
     """
     Store a memory directly (without AI analysis).
@@ -719,8 +756,12 @@ def remember(
         --location "35.68,139.76,Tokyo HQ"
       kagura remember -s "Release 2.0 shipped" --content "..." --observed-at 2026-11-01
       kagura remember -s "Deploy key rotated" --content "..." --dedupe check
+      kagura remember -s "Morning weigh-in after the trip" --content "..." \\
+        --observations '[{"metric": "weight_kg", "value": 71.5, "unit": "kg"}]' \\
+        --idempotency-key weigh-in-2026-12-27
     """
     details_payload = _build_details(details, location)
+    observation_list = _parse_observations(observations)
 
     async def op(client: KaguraClient, ctx: str) -> dict[str, Any]:
         return await client.remember(
@@ -738,6 +779,8 @@ def remember(
             observed_at=_blank_to_none(observed_at),
             dedupe=dedupe,
             tags_normalize=tags_normalize,
+            observations=observation_list,
+            idempotency_key=_blank_to_none(idempotency_key),
         )
 
     _run_client_command(op, context_id)
@@ -3002,14 +3045,21 @@ def measure_series(context_id, metric, period, agg, start, end):
 
 @measure.command(name="metrics")
 @click.argument("context_id")
+@click.option(
+    "--tags",
+    help="Comma-separated tags: only observations stored with a memory that has them",
+)
+@click.option(
+    "--tags-match", type=click.Choice(["any", "all"]), help="With --tags (server default any)"
+)
 @click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
-@click.option("--cursor", help="next_cursor of the previous page")
-def measure_metrics(context_id, limit, cursor):
+@click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
+def measure_metrics(context_id, tags, tags_match, limit, cursor):
     """List what a context has recorded (server v0.225.0+).
 
     One row per exact (metric, unit) pair, with its count and latest value;
-    units are never merged or converted. Page on with --cursor while has_more
-    is true.
+    units are never merged or converted. Page on with --cursor and the same
+    filters while has_more is true.
 
     \b
     Examples:
@@ -3018,7 +3068,13 @@ def measure_metrics(context_id, limit, cursor):
     """
 
     async def _op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
-        result = await client.list_measurement_metrics(context_id, limit=limit, cursor=cursor)
+        result = await client.list_measurement_metrics(
+            context_id,
+            tags=_parse_tags(tags),
+            tags_match=tags_match,
+            limit=limit,
+            cursor=cursor,
+        )
         return result.model_dump(mode="json")
 
     _run_client_command(_op, context_id=None, needs_context=False)
@@ -3037,9 +3093,16 @@ def measure_metrics(context_id, limit, cursor):
 )
 @click.option("--start", default=None, help="ISO 8601 start, inclusive (naive = UTC).")
 @click.option("--end", default=None, help="ISO 8601 end, exclusive (naive = UTC).")
+@click.option(
+    "--tags",
+    help="Comma-separated tags: only observations stored with a memory that has them",
+)
+@click.option(
+    "--tags-match", type=click.Choice(["any", "all"]), help="With --tags (server default any)"
+)
 @click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
 @click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
-def measure_list(context_id, metric, unit, unit_mode, start, end, limit, cursor):
+def measure_list(context_id, metric, unit, unit_mode, start, end, tags, tags_match, limit, cursor):
     """List single observations, newest first (server v0.225.0+).
 
     Without filters the pages cover every retained observation: no default
@@ -3060,6 +3123,8 @@ def measure_list(context_id, metric, unit, unit_mode, start, end, limit, cursor)
             unit_mode=unit_mode,
             start=start,
             end=end,
+            tags=_parse_tags(tags),
+            tags_match=tags_match,
             limit=limit,
             cursor=cursor,
         )

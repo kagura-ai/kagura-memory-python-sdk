@@ -4,6 +4,11 @@
 ``list_measurements`` (``mcp_server/tools/measurement.py``), keyset-paged by an
 opaque cursor bound to the context and the filters.
 
+**Observations on a memory** (memory-cloud#3345). ``remember(observations=,
+idempotency_key=)`` stores both in one transaction, the reply carries
+``measurement_ids`` (and ``replayed``), the two lists filter by the parent's
+tags and an observation names its ``memory_id``.
+
 Every optional argument is sent only when set, so an older server never sees
 it; an older server has no such tools and answers "tool not found".
 """
@@ -33,7 +38,9 @@ from kagura_memory.cli import main
 from tests.conftest import kagura_client_on
 
 CTX = "11111111-2222-3333-4444-555555555555"
+MEM = "aaaaaaaa-0000-0000-0000-000000000001"
 OBS = "cccccccc-0000-0000-0000-000000000001"
+KEY = "weigh-in-2026-12-20"
 CURSOR = "WzEsIm8iLCIwMTIzNDU2Nzg5YWJjZGVmIl0"
 
 METRICS_PAGE: dict[str, Any] = {
@@ -67,6 +74,7 @@ OBSERVATIONS_PAGE: dict[str, Any] = {
             "value": 71.2,
             "unit": "kg",
             "measured_at": "2026-12-20T07:00:00Z",
+            "memory_id": MEM,
         }
     ],
     "count": 1,
@@ -141,6 +149,7 @@ async def test_observations_without_filters_send_the_context_only() -> None:
     row = page.measurements[0]
     assert (row.id, row.metric, row.value, row.unit) == (OBS, "weight", 71.2, "kg")
     assert row.measured_at == datetime(2026, 12, 20, 7, tzinfo=UTC)
+    assert row.memory_id == MEM
     assert (page.count, page.has_more, page.next_cursor) == (1, False, None)
 
 
@@ -157,11 +166,13 @@ async def test_observation_filters_go_as_given() -> None:
             unit_mode="exact",
             start=datetime(2026, 12, 1, tzinfo=jst),
             end="2026-12-31T00:00:00Z",
+            tags=["health", "morning"],
+            tags_match="all",
             limit=100,
             cursor=CURSOR,
         )
     async with kagura_client_on(_handler(METRICS_PAGE, sent)) as client:
-        await client.list_measurement_metrics(CTX, limit=5, cursor=CURSOR)
+        await client.list_measurement_metrics(CTX, tags=["health"], limit=5, cursor=CURSOR)
     assert sent[0]["arguments"] == {
         "context_id": CTX,
         "metric": "weight",
@@ -169,10 +180,17 @@ async def test_observation_filters_go_as_given() -> None:
         "unit_mode": "exact",
         "start": "2026-12-01T00:00:00+09:00",
         "end": "2026-12-31T00:00:00Z",
+        "tags": ["health", "morning"],
+        "tags_match": "all",
         "limit": 100,
         "cursor": CURSOR,
     }
-    assert sent[1]["arguments"] == {"context_id": CTX, "limit": 5, "cursor": CURSOR}
+    assert sent[1]["arguments"] == {
+        "context_id": CTX,
+        "tags": ["health"],
+        "limit": 5,
+        "cursor": CURSOR,
+    }
 
 
 @pytest.mark.asyncio
@@ -258,10 +276,14 @@ def test_measure_metrics_command(monkeypatch: pytest.MonkeyPatch) -> None:
         list_measurement_metrics=MeasurementMetricList.model_validate(METRICS_PAGE),
     )
     result = CliRunner().invoke(
-        main, ["measure", "metrics", CTX, "--limit", "2", "--cursor", CURSOR]
+        main,
+        ["measure", "metrics", CTX, "--tags", "health, morning", "--tags-match", "all"]
+        + ["--limit", "2", "--cursor", CURSOR],
     )
     assert result.exit_code == 0, result.output
-    client.list_measurement_metrics.assert_awaited_once_with(CTX, limit=2, cursor=CURSOR)
+    client.list_measurement_metrics.assert_awaited_once_with(
+        CTX, tags=["health", "morning"], tags_match="all", limit=2, cursor=CURSOR
+    )
     printed = json.loads(result.output)
     assert printed["next_cursor"] == CURSOR
     assert printed["metrics"][0]["unit"] is None
@@ -273,6 +295,7 @@ def test_measure_list_command(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     args = ["measure", "list", CTX, "--metric", "weight", "--unit", "kg", "--unit-mode", "exact"]
     args += ["--start", "2026-12-01T00:00:00Z", "--end", "2026-12-31T00:00:00Z", "--limit", "10"]
+    args += ["--tags", "health"]
     result = CliRunner().invoke(main, args)
     assert result.exit_code == 0, result.output
     client.list_measurements.assert_awaited_once_with(
@@ -282,6 +305,8 @@ def test_measure_list_command(monkeypatch: pytest.MonkeyPatch) -> None:
         unit_mode="exact",
         start="2026-12-01T00:00:00Z",
         end="2026-12-31T00:00:00Z",
+        tags=["health"],
+        tags_match=None,
         limit=10,
         cursor=None,
     )
@@ -292,6 +317,160 @@ def test_measure_list_command(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_measure_list_refuses_a_bad_option(args: list[str]) -> None:
     result = CliRunner().invoke(main, ["measure", "list", CTX, *args])
     assert result.exit_code == 2
+
+
+# ---------------------------------------------------------------------------
+# Observations stored with a memory (#3345)
+# ---------------------------------------------------------------------------
+
+REMEMBERED: dict[str, Any] = {
+    "status": "success",
+    "memory_id": MEM,
+    "scope": "working",
+    "version": 1,
+    "measurement_ids": [OBS],
+}
+
+
+@pytest.mark.asyncio
+async def test_remember_sends_observations_and_the_key() -> None:
+    sent: list[dict[str, Any]] = []
+    given = [
+        {"metric": "weight", "value": 71.2, "unit": "kg", "measured_at": datetime(2026, 12, 20, 7)},
+        {"metric": "reps", "value": 12, "unit": None, "measured_at": None},
+    ]
+    before = [dict(entry) for entry in given]
+    async with kagura_client_on(_handler(REMEMBERED, sent)) as client:
+        reply = await client.remember(
+            CTX, "Morning weigh-in", "scale", observations=given, idempotency_key=KEY
+        )
+    arguments = sent[0]["arguments"]
+    assert arguments["observations"] == [
+        {"metric": "weight", "value": 71.2, "unit": "kg", "measured_at": "2026-12-20T07:00:00"},
+        {"metric": "reps", "value": 12},
+    ]
+    assert arguments["idempotency_key"] == KEY
+    assert reply["measurement_ids"] == [OBS]
+    assert "replayed" not in reply
+    assert given == before
+
+
+@pytest.mark.asyncio
+async def test_a_replay_is_returned_as_sent() -> None:
+    async with kagura_client_on(_handler({**REMEMBERED, "replayed": True}, [])) as client:
+        reply = await client.remember(
+            CTX, "s", "c", observations=[{"metric": "m", "value": 1}], idempotency_key=KEY
+        )
+    assert reply["replayed"] is True
+    assert reply["measurement_ids"] == [OBS]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_remember_sends_neither_argument() -> None:
+    sent: list[dict[str, Any]] = []
+    async with kagura_client_on(_handler(REMEMBERED, sent)) as client:
+        await client.remember(CTX, "s", "c")
+    assert not {"observations", "idempotency_key"} & sent[0]["arguments"].keys()
+
+
+@pytest.mark.asyncio
+async def test_the_server_judges_the_pairing_count_and_keys() -> None:
+    """Observations without a key, none at all, and an unknown field go as given."""
+    sent: list[dict[str, Any]] = []
+    async with kagura_client_on(_handler(REMEMBERED, sent)) as client:
+        await client.remember(CTX, "s", "c", observations=[])
+        await client.remember(CTX, "s", "c", idempotency_key="")
+        await client.remember(CTX, "s", "c", observations=[{"metric": "m", "value": 1, "x": 2}])
+    assert [
+        {k: v for k, v in call["arguments"].items() if k in ("observations", "idempotency_key")}
+        for call in sent
+    ] == [
+        {"observations": []},
+        {"idempotency_key": ""},
+        {"observations": [{"metric": "m", "value": 1, "x": 2}]},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("observations", "error", "match"),
+    [
+        ({"metric": "m", "value": 1}, TypeError, "must be a list of dicts, got dict"),
+        (["m=1"], TypeError, r"observations\[0\] must be a dict"),
+        ([{"value": 1}], ValueError, r"observations\[0\]: metric must be"),
+        ([{"metric": "m", "value": 1}, {"metric": "m"}], ValueError, r"observations\[1\]: value"),
+        ([{"metric": "m", "value": float("nan")}], ValueError, "must be finite"),
+        ([{"metric": "m", "value": 1, "unit": ""}], ValueError, r"observations\[0\]: unit must"),
+    ],
+)
+async def test_observations_get_record_measurements_checks(
+    observations: Any, error: type[Exception], match: str
+) -> None:
+    sent: list[dict[str, Any]] = []
+    async with kagura_client_on(_handler(REMEMBERED, sent)) as client:
+        with pytest.raises(error, match=match):
+            await client.remember(CTX, "s", "c", observations=observations, idempotency_key=KEY)
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_key_used_for_another_request_is_refused() -> None:
+    refused = {
+        "status": "error",
+        "error": "idempotency_key_reused",
+        "message": "idempotency_key was already used with a different request",
+    }
+    async with kagura_client_on(_handler(refused, [])) as client:
+        with pytest.raises(KaguraError, match="already used") as err:
+            await client.remember(
+                CTX, "s", "c", observations=[{"metric": "m", "value": 1}], idempotency_key=KEY
+            )
+    assert err.value.code == "idempotency_key_reused"
+
+
+def test_a_standalone_observation_has_no_memory() -> None:
+    row = {k: v for k, v in OBSERVATIONS_PAGE["measurements"][0].items() if k != "memory_id"}
+    page = MeasurementList.model_validate(
+        {**OBSERVATIONS_PAGE, "measurements": [row, {**row, "memory_id": None}]}
+    )
+    assert [observation.memory_id for observation in page.measurements] == [None, None]
+
+
+def test_remember_command_with_observations(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _cli_client(monkeypatch, remember=REMEMBERED)
+    observations = [{"metric": "weight", "value": 71.2, "unit": "kg"}]
+    args = ["remember", "-s", "Morning weigh-in", "--content", "scale"]
+    args += ["--observations", json.dumps(observations), "--idempotency-key", KEY]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    kwargs = client.remember.await_args.kwargs
+    assert kwargs["observations"] == observations
+    assert kwargs["idempotency_key"] == KEY
+    assert json.loads(result.output)["measurement_ids"] == [OBS]
+
+
+def test_remember_command_blank_options_are_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _cli_client(monkeypatch, remember=REMEMBERED)
+    args = ["remember", "-s", "s", "--content", "c", "--observations", " "]
+    result = CliRunner().invoke(main, [*args, "--idempotency-key", ""])
+    assert result.exit_code == 0, result.output
+    kwargs = client.remember.await_args.kwargs
+    assert (kwargs["observations"], kwargs["idempotency_key"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("[{", "Invalid JSON for --observations"),
+        ('{"metric": "m", "value": 1}', "must be a JSON array of objects"),
+        ("[1]", "must be a JSON array of objects"),
+    ],
+)
+def test_remember_command_refuses_bad_observations(value: str, message: str) -> None:
+    args = ["remember", "-s", "s", "--content", "c", "--observations", value]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 2
+    assert message in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -318,6 +497,11 @@ def test_new_models_are_exported() -> None:
             KaguraClient.list_measurements,
             ["v0.225.0", "#3344", "no default window", "same context and filters"],
         ),
+        (
+            KaguraClient.remember,
+            ["#3345", "``measurement_ids``", "``replayed: true``", "idempotency_key_reused"],
+        ),
+        (KaguraClient.remember_batch, ["refuses an item that carries one"]),
     ],
     ids=lambda v: getattr(v, "__qualname__", "terms"),
 )
