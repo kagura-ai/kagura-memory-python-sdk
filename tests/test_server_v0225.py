@@ -338,8 +338,8 @@ def test_measure_list_command(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("command", "method", "reply"),
     [
-        ("metrics", "list_measurement_metrics", MeasurementMetricList.model_validate(METRICS_PAGE)),
-        ("list", "list_measurements", MeasurementList.model_validate(OBSERVATIONS_PAGE)),
+        ("metrics", "list_measurement_metrics", (MeasurementMetricList, METRICS_PAGE)),
+        ("list", "list_measurements", (MeasurementList, OBSERVATIONS_PAGE)),
     ],
     ids=["metrics", "list"],
 )
@@ -351,7 +351,10 @@ def test_measure_commands_take_every_parent_filter(
     The server refuses an empty cursor, so a script's ``--cursor "$cursor"``
     has to work before there is one.
     """
-    client = _cli_client(monkeypatch, **{method: reply})
+    # Built here, not in the parametrize list: a model made at import time
+    # lives until interpreter exit.
+    model, page = reply
+    client = _cli_client(monkeypatch, **{method: model.model_validate(page)})
     args = ["measure", command, CTX, "--tags", "a,b", "--tags-match", "all"]
     args += ["--source-ref", "unknown", "--cursor", ""]
     result = CliRunner().invoke(main, args)
