@@ -1000,13 +1000,13 @@ class KaguraClient:
             dimensions; ``plan`` is left out when the server could not
             resolve it. ``dimension`` is ``memories``, ``memories_per_day``
             or ``mcp_calls_per_day``; ``remedies`` starts with ``cleanup``
-            (the total cap) or ``wait`` (a daily cap), then ``upgrade`` when
-            a higher tier raises that cap, or ``admin`` on a deployment
-            without billing; ``help`` says what to do and what fails at
-            100 %. Below 80 % the key is absent (never ``[]`` or ``null``),
-            and writes show an entry at most once an hour per workspace,
-            dimension and level, so a missing key does not mean the plan has
-            room. The entries stay dicts here;
+            (the total cap) or ``wait`` (a daily cap), then ``admin`` on a
+            deployment without billing (a server before v0.221.0 also names
+            ``upgrade`` when a higher tier raises that cap); ``help`` says
+            what to do and what fails at 100 %. Below 80 % the key is absent
+            (never ``[]`` or ``null``), and writes show an entry at most
+            once an hour per workspace, dimension and level, so a missing key
+            does not mean the plan has room. The entries stay dicts here;
             :class:`~kagura_memory.models.PlanHeadroomNotice` is the typed
             form :meth:`bootstrap` and :meth:`remember_batch` return.
 
@@ -1023,8 +1023,9 @@ class KaguraClient:
             TypeError: ``observations`` is not a list, or an entry is not a
                 dict.
             KaguraCapacityLockedError: The workspace is over its Free
-                capacity (memory-cloud v0.99.0+); ``cleanup_url`` says where
-                to clean up.
+                capacity (memory-cloud v0.99.0+); ``help`` says what to do.
+                ``cleanup_url`` is ``None`` here from v0.221.0, which sends
+                it on REST only.
             KaguraFeatureNotAvailableError: ``feature == "contexts"``: the
                 context has no writable slot because the plan dropped below
                 the workspace's contexts (v0.100.0+); reads keep working. A

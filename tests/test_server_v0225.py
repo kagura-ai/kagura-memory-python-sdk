@@ -640,23 +640,44 @@ async def test_recall_refuses_a_source_filter() -> None:
             {"type": "fact", "source_ref": "unknown"},
         ),
         (["--source-ref", SOURCE, "--filters", f'{{"source_ref": "{SOURCE}"}}'], None),
-        (["--source-ref", " "], None),
     ],
 )
 def test_list_command_source_ref(
     monkeypatch: pytest.MonkeyPatch, args: list[str], filters: dict[str, Any] | None
 ) -> None:
-    """``--source-ref`` is the ``source_ref`` filter; blank is unset, given twice is an error."""
+    """``--source-ref`` is the ``source_ref`` filter; given twice is an error."""
     reply = {"status": "success", "memories": [], "count": 0, "total": 0, "has_more": False}
     client = _cli_client(monkeypatch, list_matching=ListMatchingResponse.model_validate(reply))
     result = CliRunner().invoke(main, ["list", *args])
-    if "--filters" in args and filters is None:
+    if filters is None:
         assert result.exit_code == 2
         assert "--source-ref" in result.output
         client.list_matching.assert_not_awaited()
         return
     assert result.exit_code == 0, result.output
     assert client.list_matching.await_args.kwargs["filters"] == filters
+
+
+@pytest.mark.parametrize("blank", ["", " "], ids=["empty", "space"])
+@pytest.mark.parametrize(
+    ("command", "method"),
+    [
+        (["list"], "list_matching"),
+        (["measure", "metrics", CTX], "list_measurement_metrics"),
+        (["measure", "list", CTX], "list_measurements"),
+    ],
+    ids=["list", "measure-metrics", "measure-list"],
+)
+def test_a_blank_source_ref_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], method: str, blank: str
+) -> None:
+    """An unset shell variable must not turn a filtered list into an unfiltered one."""
+    client = _cli_client(monkeypatch, **{method: None})
+    result = CliRunner().invoke(main, [*command, "--source-ref", blank])
+    assert result.exit_code == 2, result.output
+    assert "--source-ref" in result.output
+    assert "must not be empty" in result.output
+    getattr(client, method).assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

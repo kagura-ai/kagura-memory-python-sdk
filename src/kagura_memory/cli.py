@@ -159,6 +159,16 @@ def _blank_to_none(value: str | None) -> str | None:
     return value if value is not None and value.strip() else None
 
 
+def _source_ref_option(ctx, param, value: str | None) -> str | None:
+    """Refuse a blank ``--source-ref`` as a usage error.
+
+    Dropping it, as from an unset shell variable, would list every source.
+    """
+    if value is not None and not value.strip():
+        raise click.BadParameter("must not be empty; leave the option out to list every source")
+    return value
+
+
 _DETAILS_EXAMPLE = '\'{"location": {"lat": 35.68, "lon": 139.76}}\''
 
 
@@ -1548,6 +1558,7 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
 )
 @click.option(
     "--source-ref",
+    callback=_source_ref_option,
     help="Only memories of this creation source: a memory's exact source_ref, or 'unknown' "
     "(server v0.225.0+). The same as source_ref in --filters; give it one way only.",
 )
@@ -1582,11 +1593,10 @@ def list_command(
       kagura list --source-ref unknown --filters '{"type": "fact"}'   # server v0.225.0+
     """
     filter_dict = _parse_json_object(filters, "--filters", '\'{"type": "task"}\'')
-    source = _blank_to_none(source_ref)
-    if source is not None:
+    if source_ref is not None:
         if filter_dict and "source_ref" in filter_dict:
             raise click.UsageError("Give source_ref with --source-ref or in --filters, not both.")
-        filter_dict = {**(filter_dict or {}), "source_ref": source}
+        filter_dict = {**(filter_dict or {}), "source_ref": source_ref}
 
     async def op(client: KaguraClient, ctx: str) -> dict[str, Any]:
         result = await client.list_matching(
@@ -3066,6 +3076,7 @@ def measure_series(context_id, metric, period, agg, start, end):
 )
 @click.option(
     "--source-ref",
+    callback=_source_ref_option,
     help="Only observations stored with a memory of this creation source (its exact "
     "source_ref), or 'unknown'",
 )
@@ -3090,7 +3101,7 @@ def measure_metrics(context_id, tags, tags_match, source_ref, limit, cursor):
             context_id,
             tags=_parse_tags(tags),
             tags_match=tags_match,
-            source_ref=_blank_to_none(source_ref),
+            source_ref=source_ref,
             limit=limit,
             # The server refuses an empty cursor: a blank one is the first page.
             cursor=_blank_to_none(cursor),
@@ -3122,6 +3133,7 @@ def measure_metrics(context_id, tags, tags_match, source_ref, limit, cursor):
 )
 @click.option(
     "--source-ref",
+    callback=_source_ref_option,
     help="Only observations stored with a memory of this creation source (its exact "
     "source_ref), or 'unknown'",
 )
@@ -3153,7 +3165,7 @@ def measure_list(
             end=end,
             tags=_parse_tags(tags),
             tags_match=tags_match,
-            source_ref=_blank_to_none(source_ref),
+            source_ref=source_ref,
             limit=limit,
             # The server refuses an empty cursor: a blank one is the first page.
             cursor=_blank_to_none(cursor),
