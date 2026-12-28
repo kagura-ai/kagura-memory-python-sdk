@@ -169,6 +169,40 @@ def _source_ref_option(ctx, param, value: str | None) -> str | None:
     return value
 
 
+def _measure_tags_option(ctx, param, value: str | None) -> str | None:
+    """Refuse a ``--tags`` of the measurement lists that names no tag, as a usage error.
+
+    Dropping it, as from an unset shell variable, would list every observation.
+    """
+    if value is not None and _parse_tags(value) is None:
+        raise click.BadParameter(
+            "must name at least one tag; leave the option out to list every observation"
+        )
+    return value
+
+
+def _observations_option(ctx, param, value: str | None) -> str | None:
+    """Refuse a blank ``--observations`` as a usage error.
+
+    Dropping it would store the memory without its observations.
+    """
+    if value is not None and not value.strip():
+        raise click.BadParameter(
+            "must not be empty; leave the option out to store a memory without observations"
+        )
+    return value
+
+
+def _idempotency_key_option(ctx, param, value: str | None) -> str | None:
+    """Refuse a blank ``--idempotency-key`` as a usage error.
+
+    Dropping it would send a write that is not safe to repeat.
+    """
+    if value is not None and not value.strip():
+        raise click.BadParameter("must not be empty; leave the option out to write without a key")
+    return value
+
+
 _DETAILS_EXAMPLE = '\'{"location": {"lat": 35.68, "lon": 139.76}}\''
 
 
@@ -209,13 +243,15 @@ _OBSERVATIONS_EXAMPLE = '\'[{"metric": "weight_kg", "value": 71.5, "unit": "kg"}
 
 
 def _parse_observations(value: str | None) -> list[dict[str, Any]] | None:
-    """Parse ``--observations``, a JSON array of objects, or None if blank.
+    """Parse ``--observations``, a JSON array of objects, or None if unset.
+
+    A blank value is refused before this, by :func:`_observations_option`.
 
     Raises:
         click.UsageError: If the string is not valid JSON, or not an array of
             objects.
     """
-    if value is None or not value.strip():
+    if value is None:
         return None
     try:
         parsed = json.loads(value)
@@ -719,12 +755,14 @@ def doctor(profile, json_output):
 )
 @click.option(
     "--observations",
+    callback=_observations_option,
     help="Numeric observations stored with this memory, all or nothing, as a JSON array "
     f"of 1-50 objects (metric, value, unit, measured_at): {_OBSERVATIONS_EXAMPLE}. "
     "Needs --idempotency-key (server v0.225.0+).",
 )
 @click.option(
     "--idempotency-key",
+    callback=_idempotency_key_option,
     help="Your own key for a write with --observations: repeating the same command with "
     "it prints the first call's ids (replayed: true) and stores nothing; with other "
     "arguments it is refused (idempotency_key_reused). 1-128 of A-Z a-z 0-9 . _ : -.",
@@ -791,7 +829,7 @@ def remember(
             dedupe=dedupe,
             tags_normalize=tags_normalize,
             observations=observation_list,
-            idempotency_key=_blank_to_none(idempotency_key),
+            idempotency_key=idempotency_key,
         )
 
     _run_client_command(op, context_id)
@@ -3069,6 +3107,7 @@ def measure_series(context_id, metric, period, agg, start, end):
 @click.argument("context_id")
 @click.option(
     "--tags",
+    callback=_measure_tags_option,
     help="Comma-separated tags: only observations stored with a memory that has them",
 )
 @click.option(
@@ -3126,6 +3165,7 @@ def measure_metrics(context_id, tags, tags_match, source_ref, limit, cursor):
 @click.option("--end", default=None, help="ISO 8601 end, exclusive (naive = UTC).")
 @click.option(
     "--tags",
+    callback=_measure_tags_option,
     help="Comma-separated tags: only observations stored with a memory that has them",
 )
 @click.option(

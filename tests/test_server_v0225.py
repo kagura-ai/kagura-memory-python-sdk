@@ -540,10 +540,11 @@ def test_remember_command_with_observations(monkeypatch: pytest.MonkeyPatch) -> 
     assert json.loads(result.output)["measurement_ids"] == [OBS]
 
 
-def test_remember_command_blank_options_are_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_remember_command_without_observations_sends_neither(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = _cli_client(monkeypatch, remember=REMEMBERED)
-    args = ["remember", "-s", "s", "--content", "c", "--observations", " "]
-    result = CliRunner().invoke(main, [*args, "--idempotency-key", ""])
+    result = CliRunner().invoke(main, ["remember", "-s", "s", "--content", "c"])
     assert result.exit_code == 0, result.output
     kwargs = client.remember.await_args.kwargs
     assert (kwargs["observations"], kwargs["idempotency_key"]) == (None, None)
@@ -678,6 +679,45 @@ def test_a_blank_source_ref_is_a_usage_error(
     assert "--source-ref" in result.output
     assert "must not be empty" in result.output
     getattr(client, method).assert_not_awaited()
+
+
+@pytest.mark.parametrize("blank", ["", " ", ","], ids=["empty", "space", "comma"])
+@pytest.mark.parametrize(
+    ("command", "method"),
+    [("metrics", "list_measurement_metrics"), ("list", "list_measurements")],
+    ids=["metrics", "list"],
+)
+def test_measure_tags_that_name_no_tag_are_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, command: str, method: str, blank: str
+) -> None:
+    client = _cli_client(monkeypatch, **{method: None})
+    result = CliRunner().invoke(main, ["measure", command, CTX, "--tags", blank])
+    assert result.exit_code == 2, result.output
+    assert "--tags" in result.output
+    assert "must name at least one tag" in result.output
+    getattr(client, method).assert_not_awaited()
+
+
+@pytest.mark.parametrize("blank", ["", " "], ids=["empty", "space"])
+@pytest.mark.parametrize(
+    ("option", "other"),
+    [
+        ("--observations", ["--idempotency-key", KEY]),
+        ("--idempotency-key", ["--observations", '[{"metric": "m", "value": 1}]']),
+    ],
+    ids=["observations", "idempotency-key"],
+)
+def test_remember_command_refuses_a_blank_observation_option(
+    monkeypatch: pytest.MonkeyPatch, option: str, other: list[str], blank: str
+) -> None:
+    """An unset shell variable must not store the memory without what it was given."""
+    client = _cli_client(monkeypatch, remember=REMEMBERED)
+    args = ["remember", "-s", "s", "--content", "c", *other, option, blank]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 2, result.output
+    assert f"Invalid value for '{option}'" in result.output
+    assert "must not be empty" in result.output
+    client.remember.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
