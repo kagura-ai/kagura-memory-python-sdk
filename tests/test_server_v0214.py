@@ -718,8 +718,8 @@ def test_docstrings_name_the_new_surface(obj: object, terms: list[str]) -> None:
         (["changes"], ["'<N>d'", "v0.212.0", "kagura changes 7d --until 1d"]),
         (["recall"], ["origin says whose record", "v0.214.0"]),
         (["bootstrap"], ["Sleep's questions", "v0.213.0"]),
-        (["setup", "claude"], ["none of Sleep's questions", "every tool (75)"]),
-        (["setup", "codex"], ["none of Sleep's questions", "every tool (75)"]),
+        (["setup", "claude"], ["none of Sleep's questions", "every tool (77)"]),
+        (["setup", "codex"], ["none of Sleep's questions", "every tool (77)"]),
         (["sleep", "report"], ["withheld"]),
         (["sleep", "rollback"], ["topic bundles", "your own credential"]),
     ],
@@ -735,4 +735,4 @@ def test_cli_help_names_the_new_surface(command: list[str], terms: list[str]) ->
 
 def test_proxy_help_names_the_new_surface() -> None:
     text = " ".join(_build_parser().format_help().split())
-    assert "none of Sleep's questions" in text and "every tool (75)" in text
+    assert "none of Sleep's questions" in text and "every tool (77)" in text

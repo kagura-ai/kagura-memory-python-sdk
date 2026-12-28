@@ -77,9 +77,12 @@ from .models import (
     ListOrderBy,
     ListTagsResponse,
     MeasurementAggregate,
+    MeasurementList,
+    MeasurementMetricList,
     MeasurementPeriod,
     MeasurementResult,
     MeasurementSeries,
+    MeasurementUnitMode,
     MemoryListResponse,
     MemoryStatsResponse,
     RecallOrder,
@@ -156,6 +159,18 @@ def _validate_metric(metric: object) -> None:
         raise ValueError(f"metric must be a non-empty string, got {metric!r}")
     if len(metric) > _METRIC_MAX_LEN:
         raise ValueError(f"metric must be at most {_METRIC_MAX_LEN} characters, got {len(metric)}")
+
+
+def _validate_unit(unit: object) -> None:
+    """Reject a unit the server would reject (non-empty, <= 32 chars).
+
+    Raises:
+        ValueError: If ``unit`` is not a non-empty string within the cap.
+    """
+    if not isinstance(unit, str) or not unit or len(unit) > _UNIT_MAX_LEN:
+        raise ValueError(
+            f"unit must be a non-empty string of at most {_UNIT_MAX_LEN} characters, got {unit!r}"
+        )
 
 
 def _validate_measurement_value(value: object) -> None:
@@ -354,8 +369,8 @@ class KaguraClient:
                 ``?tools=a,b`` (v0.73.0+) and ``?add_tools=a,b`` (v0.129.0+)
                 choose what ``tools/list`` (:meth:`get_tool_definitions`)
                 returns: a bare URL lists the ``core`` profile on
-                memory-cloud 0.93.0+ (22 tools on 0.214.0, memory-cloud#1849)
-                and ``?profile=full`` every tool (75). A profile is a view,
+                memory-cloud 0.93.0+ (22 tools on 0.225.0, memory-cloud#1849)
+                and ``?profile=full`` every tool (77). A profile is a view,
                 not an authorization boundary — ``tools/call`` reaches an
                 unlisted tool, so the methods here keep working on a
                 ``core`` or ``full`` URL — except that :meth:`recall`'s
@@ -743,14 +758,17 @@ class KaguraClient:
         tags_normalize: bool = False,
         dedupe: DedupeMode | None = None,
         verbose: bool = False,
+        observations: list[dict[str, Any]] | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Call remember MCP tool.
 
-        ``observed_at``, ``tags_normalize``, ``dedupe`` and ``verbose`` are
-        keyword-only and sent only when set, so a server that predates one
-        never sees it. From memory-cloud v0.82.0 (#1742) a server refuses an
-        argument it does not declare (``KaguraError``, code
-        ``invalid_argument``); one before v0.82.0 ignores it.
+        ``observed_at``, ``tags_normalize``, ``dedupe``, ``verbose``,
+        ``observations`` and ``idempotency_key`` are keyword-only and sent
+        only when set, so a server that predates one never sees it. From
+        memory-cloud v0.82.0 (#1742) a server refuses an argument it does not
+        declare (``KaguraError``, code ``invalid_argument``); one before
+        v0.82.0 ignores it.
 
         Args:
             context_id: Context ID.
@@ -890,6 +908,33 @@ class KaguraClient:
                 prose the server sends only with ``verbose=true`` since
                 memory-cloud v0.93.0 (#1851). Sent only when ``True``.
                 Keyword-only.
+            observations: Numeric observations to store together with this
+                memory, all or nothing (memory-cloud v0.225.0+, #3345): 1-50
+                dicts ``{"metric", "value", "unit"?, "measured_at"?}``, with
+                :meth:`record_measurement`'s rules for each (``measured_at``
+                may be a ``datetime``; observations without one take the
+                memory's creation time, one microsecond apart in the order
+                given, so they read back in that order). Other keys,
+                ``details`` included, are refused. Needs ``idempotency_key``.
+                They are read back with :meth:`list_measurements` and
+                :meth:`recall_series` while the caller can read the memory:
+                in the trash it hides them, :meth:`restore_memory` brings
+                them back. They cost no memory quota. Not accepted on a
+                stored conversation turn, nor on an item of
+                :meth:`remember_batch`. A server before v0.82.0 stores the
+                memory **without** them. Keyword-only.
+            idempotency_key: The caller's own key for this write, 1-128
+                characters of ``A-Z a-z 0-9 . _ : -``; required with
+                ``observations`` and refused without them. Repeating the call
+                with the same key and the same arguments returns the first
+                call's ids with ``replayed: true`` and stores nothing, for as
+                long as the memory exists (in the trash too), so reuse it
+                when the outcome of a call is unknown. A repeat adds no links
+                either: when the first call was cut off right after storing,
+                check ``supersedes`` / ``linked_memory_ids`` with
+                :meth:`reference`. A key belongs to the caller and the
+                context; :meth:`merge_contexts` does not copy it.
+                Keyword-only.
 
         Returns:
             API response with ``memory_id``, ``scope``, ``version`` (the
@@ -940,6 +985,12 @@ class KaguraClient:
             ``duplicate_candidate`` one described there, with nothing
             written: check ``result["status"]``.
 
+            A write with ``observations`` adds ``measurement_ids`` (their
+            ids, in the order given) and, only when it repeats an earlier
+            call, ``replayed: true`` (memory-cloud v0.225.0+, #3345). The ids
+            of a repeat are the first call's: measurement retention may have
+            deleted some, so some of those ids may be gone.
+
             From memory-cloud v0.142.0 (#2615) a success may carry
             ``plan_headroom``: one entry per plan dimension at or above 80 %
             (``level`` ``"warning"``) or 95 % (``"critical"``) of its
@@ -949,13 +1000,13 @@ class KaguraClient:
             dimensions; ``plan`` is left out when the server could not
             resolve it. ``dimension`` is ``memories``, ``memories_per_day``
             or ``mcp_calls_per_day``; ``remedies`` starts with ``cleanup``
-            (the total cap) or ``wait`` (a daily cap), then ``upgrade`` when
-            a higher tier raises that cap, or ``admin`` on a deployment
-            without billing; ``help`` says what to do and what fails at
-            100 %. Below 80 % the key is absent (never ``[]`` or ``null``),
-            and writes show an entry at most once an hour per workspace,
-            dimension and level, so a missing key does not mean the plan has
-            room. The entries stay dicts here;
+            (the total cap) or ``wait`` (a daily cap), then ``admin`` on a
+            deployment without billing (a server before v0.221.0 also names
+            ``upgrade`` when a higher tier raises that cap); ``help`` says
+            what to do and what fails at 100 %. Below 80 % the key is absent
+            (never ``[]`` or ``null``), and writes show an entry at most
+            once an hour per workspace, dimension and level, so a missing key
+            does not mean the plan has room. The entries stay dicts here;
             :class:`~kagura_memory.models.PlanHeadroomNotice` is the typed
             form :meth:`bootstrap` and :meth:`remember_batch` return.
 
@@ -966,10 +1017,15 @@ class KaguraClient:
                 characters; ``observed_at`` is not a form the server accepts,
                 or disagrees with ``details["observed_at"]`` (the server's
                 ``validation_error``); or ``dedupe`` is not ``"suggest"`` /
-                ``"check"`` / ``"off"``. Checked before any request.
+                ``"check"`` / ``"off"``; or an observation breaks a
+                :meth:`record_measurement` rule (the message names its
+                index). Checked before any request.
+            TypeError: ``observations`` is not a list, or an entry is not a
+                dict.
             KaguraCapacityLockedError: The workspace is over its Free
-                capacity (memory-cloud v0.99.0+); ``cleanup_url`` says where
-                to clean up.
+                capacity (memory-cloud v0.99.0+); ``help`` says what to do.
+                ``cleanup_url`` is ``None`` here from v0.221.0, which sends
+                it on REST only.
             KaguraFeatureNotAvailableError: ``feature == "contexts"``: the
                 context has no writable slot because the plan dropped below
                 the workspace's contexts (v0.100.0+); reads keep working. A
@@ -997,8 +1053,10 @@ class KaguraClient:
                 ``limit`` / ``actual`` in ``details``; older servers send an
                 untyped ``quota_exceeded``), or ``code ==
                 "dedupe_unavailable"`` when ``dedupe="check"`` could not embed
-                the summary (nothing written). Match ``code``, not the
-                message.
+                the summary (nothing written), or ``code ==
+                "idempotency_key_reused"`` when ``idempotency_key`` was
+                already used with other arguments (nothing written; send a
+                new key for a new memory). Match ``code``, not the message.
         """
         _validate_memory_tags(tags)
         details = _details_with_tool_trigger(details, tool_trigger)
@@ -1007,6 +1065,7 @@ class KaguraClient:
             _check_observed_at_agrees(observed, details, "details")
         if dedupe is not None and dedupe not in get_args(DedupeMode):
             raise ValueError(f"dedupe must be 'suggest', 'check' or 'off', got {dedupe!r}")
+        observation_args = None if observations is None else _observation_args(observations)
         arguments: dict[str, Any] = {
             "context_id": context_id,
             "summary": summary,
@@ -1044,6 +1103,10 @@ class KaguraClient:
             arguments["dedupe"] = dedupe
         if verbose:
             arguments["verbose"] = True
+        if observation_args is not None:
+            arguments["observations"] = observation_args
+        if idempotency_key is not None:
+            arguments["idempotency_key"] = idempotency_key
 
         return await self._call_tool_checked("remember", arguments)
 
@@ -1122,6 +1185,11 @@ class KaguraClient:
                   #887): passing ``source_type`` on :meth:`remember` records origin
                   but no longer establishes trust — the client is untrusted by
                   contract, so it cannot mark its own writes ``"trusted"``.
+
+                ``source_ref`` is no filter here: memory-cloud v0.225.0+
+                (#3346) refuses it (``validation_error``), an older server
+                ignores it. Use :meth:`list_matching` or
+                :meth:`list_memories`.
             search_mode: Search strategy — "hybrid" (default), "semantic", or "keyword"
             context_ids: Search across multiple contexts (2–20 IDs).
                 When provided, ``context_id`` is not required.
@@ -1618,7 +1686,8 @@ class KaguraClient:
         lane is append-only — nothing is upserted, so recording the same point
         twice stores two rows, and there is no delete tool. Store raw numbers
         here (weight, revenue, reps) and prose such as "hit goal weight" with
-        :meth:`remember`. Read a series back with :meth:`recall_series`.
+        :meth:`remember`. Read a series back with :meth:`recall_series`, or
+        its single values with :meth:`list_measurements` (v0.225.0+).
 
         Requires memory-cloud server v0.54.0+ (#1333); older servers return
         an MCP "tool not found". Retention: from server v0.55.0 (#1355) an
@@ -1655,13 +1724,8 @@ class KaguraClient:
         """
         _validate_metric(metric)
         _validate_measurement_value(value)
-        if unit is not None and (
-            not isinstance(unit, str) or not unit or len(unit) > _UNIT_MAX_LEN
-        ):
-            raise ValueError(
-                f"unit must be a non-empty string of at most {_UNIT_MAX_LEN} characters, "
-                f"got {unit!r}"
-            )
+        if unit is not None:
+            _validate_unit(unit)
 
         arguments: dict[str, Any] = {"context_id": context_id, "metric": metric, "value": value}
         if measured_at is not None:
@@ -1688,7 +1752,9 @@ class KaguraClient:
         Calls the ``recall_series`` MCP tool — a **deterministic query**, not
         search, over the lane written by :meth:`record_measurement`. Empty
         buckets are omitted. Buckets align to UTC boundaries, so a local day
-        may span two.
+        may span two. From v0.225.0 (#3345) an observation stored with a
+        memory (:meth:`remember`'s ``observations``) counts only while the
+        caller can read that memory, so not while it is in the trash.
 
         Requires memory-cloud server v0.54.0+ (#1333); older servers return
         an MCP "tool not found".
@@ -1734,6 +1800,174 @@ class KaguraClient:
             arguments["end"] = _iso_arg(end)
         result = await self._call_tool_checked("recall_series", arguments)
         return parse_response(MeasurementSeries, result, operation="recall_series")
+
+    async def list_measurement_metrics(
+        self,
+        context_id: str,
+        *,
+        tags: list[str] | None = None,
+        tags_match: Literal["any", "all"] | None = None,
+        source_ref: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> MeasurementMetricList:
+        """List what a context has recorded: one row per exact (metric, unit) pair.
+
+        Calls the ``list_measurement_metrics`` MCP tool (memory-cloud
+        v0.225.0+, #3344); an older server answers "tool not found"
+        (``KaguraError``). Rows are sorted by metric, then unit, in byte order
+        (``B`` before ``a``), unitless first. Units are never merged or
+        converted. Read single values with :meth:`list_measurements` and time
+        buckets of one metric with :meth:`recall_series`. With a filter,
+        ``count`` and the latest value cover the matching observations. An
+        observation stored with a memory counts only while the caller can read
+        that memory, so not while it is in the trash.
+
+        Args:
+            context_id: Target context UUID.
+            tags: Only observations stored with a memory that has these tags
+                (its current ones, exact spelling), at most 50. A standalone
+                observation has no tags, so it never matches.
+            tags_match: ``"any"`` (server default) or ``"all"``; needs
+                ``tags``.
+            source_ref: Only observations stored with a memory of this
+                creation source: the exact ``source_ref`` of a memory (see
+                :meth:`reference`), or ``"unknown"`` for memories without a
+                recorded one. A standalone observation matches neither. Any
+                other value is a ``validation_error``.
+            limit: Rows per page (server default 50, clamped to 1-100). It may
+                change between pages.
+            cursor: ``next_cursor`` of the previous page: opaque, and valid
+                for the same context and filters only, so repeat them with it.
+
+        Returns:
+            :class:`~kagura_memory.models.MeasurementMetricList`; call again
+            with ``cursor=result.next_cursor`` while ``result.has_more``. A
+            context without observations is an empty page.
+
+        Raises:
+            KaguraNotFoundError: Context not found or not accessible. Access
+                is checked on every page, before the cursor is read.
+            KaguraResponseError: The success payload did not match
+                :class:`~kagura_memory.models.MeasurementMetricList`
+                (``operation="list_measurement_metrics"``).
+            KaguraError: Other server-side error, e.g. ``validation_error``
+                for a cursor of another context or other filters.
+        """
+        arguments: dict[str, Any] = {"context_id": context_id}
+        if tags is not None:
+            arguments["tags"] = tags
+        if tags_match is not None:
+            arguments["tags_match"] = tags_match
+        if source_ref is not None:
+            arguments["source_ref"] = source_ref
+        if limit is not None:
+            arguments["limit"] = limit
+        if cursor is not None:
+            arguments["cursor"] = cursor
+        result = await self._call_tool_checked("list_measurement_metrics", arguments)
+        return parse_response(MeasurementMetricList, result, operation="list_measurement_metrics")
+
+    async def list_measurements(
+        self,
+        context_id: str,
+        *,
+        metric: str | None = None,
+        unit: str | None = None,
+        unit_mode: MeasurementUnitMode | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
+        tags: list[str] | None = None,
+        tags_match: Literal["any", "all"] | None = None,
+        source_ref: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> MeasurementList:
+        """List single observations, newest first, equal times by descending id.
+
+        Calls the ``list_measurements`` MCP tool (memory-cloud v0.225.0+,
+        #3344); an older server answers "tool not found" (``KaguraError``).
+        Without filters the pages cover every retained observation the caller
+        can read: there is no default window and no 365-day limit, unlike
+        :meth:`recall_series`, which aggregates one metric into time buckets.
+        An observation stored with a memory is listed only while the caller
+        can read that memory, so not while it is in the trash.
+
+        Args:
+            context_id: Target context UUID.
+            metric: Exact series name (1-64 chars). Omit for every metric.
+            unit: Exact unit as recorded (1-32 chars): case-sensitive, no
+                alias, no conversion.
+            unit_mode: ``"all"``, ``"unitless"`` (recorded without a unit) or
+                ``"exact"`` (needs ``unit``). Omit for ``"exact"`` when
+                ``unit`` is given, else ``"all"``. The server refuses a
+                combination that does not fit (``validation_error``).
+            start: Window start, inclusive, as an ISO 8601 string or a
+                ``datetime`` (naive = UTC). ISO 8601 only: ``"7d"`` is
+                refused, a Unix time is not read as one. Omit for no lower
+                bound.
+            end: Window end, exclusive, in the same forms. Omit for no upper
+                bound.
+            tags: Only observations stored with a memory that has these tags
+                (its current ones, exact spelling), at most 50. A standalone
+                observation has no tags, so it never matches.
+            tags_match: ``"any"`` (server default) or ``"all"``; needs
+                ``tags``.
+            source_ref: Only observations stored with a memory of this
+                creation source: the exact ``source_ref`` of a memory (see
+                :meth:`reference`), or ``"unknown"`` for memories without a
+                recorded one. A standalone observation matches neither. Any
+                other value is a ``validation_error``.
+            limit: Rows per page (server default 50, clamped to 1-100). It may
+                change between pages.
+            cursor: ``next_cursor`` of the previous page: opaque, and valid
+                for the same context and filters only, so repeat them with it.
+
+        Returns:
+            :class:`~kagura_memory.models.MeasurementList`; call again with
+            ``cursor=result.next_cursor`` and the same filters while
+            ``result.has_more``. No match is an empty page, not an error.
+
+        Raises:
+            ValueError: If ``metric`` is empty or over 64 characters, or
+                ``unit`` is empty or over 32 characters.
+            KaguraNotFoundError: Context not found or not accessible. Access
+                is checked on every page, before the cursor is read.
+            KaguraResponseError: The success payload did not match
+                :class:`~kagura_memory.models.MeasurementList`
+                (``operation="list_measurements"``).
+            KaguraError: Other server-side error, e.g. ``validation_error``
+                for ``start`` at or after ``end``, a ``unit_mode`` that does
+                not fit ``unit``, or a cursor of other filters.
+        """
+        if metric is not None:
+            _validate_metric(metric)
+        if unit is not None:
+            _validate_unit(unit)
+
+        arguments: dict[str, Any] = {"context_id": context_id}
+        if metric is not None:
+            arguments["metric"] = metric
+        if unit_mode is not None:
+            arguments["unit_mode"] = unit_mode
+        if unit is not None:
+            arguments["unit"] = unit
+        if start is not None:
+            arguments["start"] = _iso_arg(start)
+        if end is not None:
+            arguments["end"] = _iso_arg(end)
+        if tags is not None:
+            arguments["tags"] = tags
+        if tags_match is not None:
+            arguments["tags_match"] = tags_match
+        if source_ref is not None:
+            arguments["source_ref"] = source_ref
+        if limit is not None:
+            arguments["limit"] = limit
+        if cursor is not None:
+            arguments["cursor"] = cursor
+        result = await self._call_tool_checked("list_measurements", arguments)
+        return parse_response(MeasurementList, result, operation="list_measurements")
 
     async def load_pinned(
         self,
@@ -2851,8 +3085,8 @@ class KaguraClient:
 
         The list is the view the MCP URL's query selects, not every tool: on
         memory-cloud 0.93.0+ a bare URL lists the ``core`` profile (22 tools
-        on 0.214.0, memory-cloud#1849), ``?profile=full`` lists all of them
-        (75), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
+        on 0.225.0, memory-cloud#1849), ``?profile=full`` lists all of them
+        (77), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
         memory-cloud#2354) and ``?tools=a,b`` is an allowlist. A profile is
         a view, not an authorization boundary: a tool left out of the list
         stays callable, so every method of this client works whatever it
@@ -2963,7 +3197,18 @@ class KaguraClient:
             ``connector``, ``turns``, ``agent``, ``member``, ``unknown`` or
             ``sleep``, a plain ``str`` read as on :meth:`recall` (absent also
             from an older server). With ``version`` it describes who wrote
-            that version's text. ``memory["search_index"]`` — ``{searchable:
+            that version's text. ``memory["source_ref"]`` (v0.225.0+, #3346)
+            is the client registration that created the memory: an opaque
+            reference (``msrc_`` and 22 characters), the same for every memory
+            that registration creates in the workspace, or ``"unknown"`` when
+            the server recorded none (a web session, a server job, any memory
+            older than v0.225.0). An OAuth client, an API key and the agent a
+            key is bound to are registrations. It is no user or client name
+            and grants no access. An edit by another client, a restore and a
+            context merge do not change it; regenerating a key keeps it, a
+            client that registers again gets a new one. List a source's
+            memories with :meth:`list_matching` or :meth:`list_memories`.
+            ``memory["search_index"]`` — ``{searchable:
             False, state}`` (memory-cloud v0.186.0+, #3033) — is present only
             while :meth:`recall` cannot find the memory yet: ``state`` is
             ``indexing`` (waiting for or in its embedding), ``retrying`` (the
@@ -3881,7 +4126,11 @@ class KaguraClient:
                 ``{gte|lte|gt|lt}``, ``created_after`` / ``created_before`` /
                 ``updated_after`` / ``updated_before`` (ISO 8601),
                 ``observed_after`` / ``observed_before`` (v0.127.0+),
-                ``source_uri_prefix``, ``trust_tier="trusted"``, and
+                ``source_uri_prefix``, ``trust_tier="trusted"``,
+                ``source_ref`` (v0.225.0+, #3346: the exact ``source_ref`` of
+                a memory, or ``"unknown"`` for memories without a recorded
+                creation source, one value and no list; :meth:`recall`
+                refuses this filter), and
                 ``details.<key>`` — a scalar matched with its stored JSON type
                 (``2`` is not ``2.0`` or ``"2"``). The server refuses an
                 unknown filter (``validation_error``).
@@ -3979,7 +4228,9 @@ class KaguraClient:
                 ``details={"tool_trigger": {...}}``), ``observed_at``
                 (memory-cloud v0.127.0+), ``context``, ``delivery_mode``,
                 ``linked_memory_ids``, ``linked_source_uris``,
-                ``supersedes`` — no SDK defaults are added. An item may
+                ``supersedes`` — no SDK defaults are added. ``observations``
+                and ``idempotency_key`` are for :meth:`remember` only: the
+                server refuses an item that carries one. An item may
                 repeat the batch's ``context_id`` but name no other. An
                 undeclared key fails that item (``invalid_argument``; a
                 whole atomic batch is refused). Items are sent as given,
@@ -4622,6 +4873,13 @@ class KaguraClient:
         model and belong to the same workspace, and the caller needs owner
         access to both.
 
+        From memory-cloud v0.225.0 (#3345) the source's measurements are
+        copied too: those stored with a copied memory under its copy, the
+        standalone ones as they are, all with new ids. The idempotency keys
+        of :meth:`remember` are not: the same call sent to the target is a new
+        write. A second merge of the same source copies everything again, so
+        counts and sums in the target double.
+
         Args:
             source_id: Context ID to copy memories from.
             target_id: Context ID to copy memories into.
@@ -4635,13 +4893,15 @@ class KaguraClient:
                 deleted source.
 
         Returns:
-            API response with ``merged``, ``pending_embedding``,
-            ``source_id`` / ``target_id`` (context UUIDs) and
-            ``delete_source``. Since memory-cloud v0.65.0 ``merged`` counts
-            memory **rows** copied, including rows not embedded yet;
-            ``pending_embedding`` says how many of them are not searchable
-            until the server embeds them in the target. Older servers counted
-            only embedded memories and send no ``pending_embedding``.
+            API response with ``merged``, ``merged_observations`` (how many
+            measurements were copied; v0.225.0+, absent on an older server),
+            ``pending_embedding``, ``source_id`` / ``target_id`` (context
+            UUIDs) and ``delete_source``. Since memory-cloud v0.65.0
+            ``merged`` counts memory **rows** copied, including rows not
+            embedded yet; ``pending_embedding`` says how many of them are not
+            searchable until the server embeds them in the target. Older
+            servers counted only embedded memories and send no
+            ``pending_embedding``.
 
         Raises:
             ValueError: If source_id and target_id are the same.
@@ -5382,6 +5642,7 @@ class KaguraClient:
         lon_min: float | None = None,
         lon_max: float | None = None,
         include_turns: bool | None = None,
+        source_ref: str | None = None,
     ) -> MemoryListResponse:
         """List memories with optional substring, facet, time-window and bbox filters.
 
@@ -5437,6 +5698,14 @@ class KaguraClient:
                 unless this is set or ``type`` is ``"conversation"``.
                 Keyword-only, sent only when not ``None``; an older server
                 ignores the parameter.
+            source_ref: Only memories of this creation source: another
+                item's exact ``source_ref``, or ``"unknown"`` for memories
+                without a recorded one (memory-cloud v0.225.0+, #3346). A
+                reference that matches nothing you can read is an empty page;
+                a value of any other form is ``HTTP 422``.
+                Keyword-only, sent only when not ``None``; an older server
+                ignores the parameter and returns an **unfiltered** page
+                (every item then reads ``source_ref=None``).
 
         Returns:
             :class:`MemoryListResponse` with ``memories`` (ordered per
@@ -5494,6 +5763,8 @@ class KaguraClient:
                 params[key] = bound
         if include_turns is not None:
             params["include_turns"] = include_turns
+        if source_ref is not None:
+            params["source_ref"] = source_ref
         return await self._rest_get(
             "/api/v1/memory/list",
             MemoryListResponse,
@@ -6046,6 +6317,39 @@ _FORGET_DEFAULT_K = 10
 # describe_tools names / guide topics per call (server ``MAX_NAMES`` / ``MAX_TOPICS``).
 _DESCRIBE_MAX_NAMES = 20
 _GUIDE_MAX_TOPICS = 20
+
+
+def _observation_args(observations: Any) -> list[dict[str, Any]]:
+    """Render :meth:`KaguraClient.remember`'s ``observations`` for the wire.
+
+    Each entry gets :meth:`KaguraClient.record_measurement`'s own checks, and a
+    ``datetime`` ``measured_at`` becomes ISO 8601. How many there may be and
+    which keys one may carry stay the server's rules: other keys are sent as
+    given.
+
+    Raises:
+        TypeError: ``observations`` is not a list, or an entry is not a dict.
+        ValueError: An entry's ``metric``, ``value`` or ``unit`` is one
+            ``record_measurement`` refuses; the message names its index.
+    """
+    if not isinstance(observations, list):
+        raise TypeError(f"observations must be a list of dicts, got {type(observations).__name__}")
+    rendered: list[dict[str, Any]] = []
+    for index, entry in enumerate(observations):
+        if not isinstance(entry, dict):
+            raise TypeError(f"observations[{index}] must be a dict, got {type(entry).__name__}")
+        try:
+            _validate_metric(entry.get("metric"))
+            _validate_measurement_value(entry.get("value"))
+            if entry.get("unit") is not None:
+                _validate_unit(entry["unit"])
+        except ValueError as e:
+            raise ValueError(f"observations[{index}]: {e}") from None
+        row = {k: v for k, v in entry.items() if k not in ("unit", "measured_at") or v is not None}
+        if "measured_at" in row:
+            row["measured_at"] = _iso_arg(row["measured_at"])
+        rendered.append(row)
+    return rendered
 
 
 def _checked_batch_items(items: Any, context_id: str) -> list[dict[str, Any]]:

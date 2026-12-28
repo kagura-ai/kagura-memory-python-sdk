@@ -95,9 +95,14 @@ from .models import (
     ListOrderBy,
     ListTagsResponse,
     MeasurementAggregate,
+    MeasurementList,
+    MeasurementMetric,
+    MeasurementMetricList,
+    MeasurementObservation,
     MeasurementPeriod,
     MeasurementResult,
     MeasurementSeries,
+    MeasurementUnitMode,
     MemberAPIKey,
     MemberContextAccess,
     MemberContextAccessUpdate,
@@ -174,7 +179,7 @@ from .models import (
 from .resource_client import ResourceClient
 from .workspace_client import WorkspaceClient
 
-__version__ = "0.59.0"
+__version__ = "0.60.0"
 
 __all__ = [
     # Core classes
@@ -220,6 +225,12 @@ __all__ = [
     "MeasurementResult",
     "MeasurementSeries",
     "SeriesBucket",
+    # Measurement lists (server v0.225.0+, memory-cloud#3344)
+    "MeasurementUnitMode",
+    "MeasurementMetric",
+    "MeasurementMetricList",
+    "MeasurementObservation",
+    "MeasurementList",
     # Recall result shape (#298, server v0.108.0+)
     "RecallDateSource",
     "RecallHybridWeights",

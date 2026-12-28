@@ -194,7 +194,9 @@ class CapacityLock(BaseModel):
         used_bytes: File bytes the owner can still delete.
         storage_limit_bytes: The effective storage limit in bytes.
         over_bytes: File bytes to remove to unlock.
-        cleanup_url: The web page to clean up or re-subscribe.
+        cleanup_url: The web page to clean up or re-subscribe. The MCP
+            ``get_usage`` sent it up to memory-cloud v0.220.0; from v0.221.0
+            (#3328) it is ``None`` there, so read ``help``.
         help: The server's next step: how much to remove and what still works
             (MCP ``get_usage``).
         purge_at: When the workspace's data is deleted if it is still over
@@ -830,6 +832,13 @@ class MemoryListItem(BaseModel):
     written before v0.127.0 checked it is listed as stored when it has one of
     the two shapes, so it may name no real day (``2024-02-30``); any other
     text is response drift (``KaguraResponseError``).
+
+    ``source_ref`` (memory-cloud v0.225.0+, #3346) is the client registration
+    that created the memory, an opaque reference (``msrc_…``) that is stable
+    within the workspace, or ``"unknown"`` when the server recorded none (a
+    web session, or any memory older than the feature). An edit by another
+    client does not change it. It names nobody and grants nothing. ``None`` on
+    an older server.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -843,6 +852,7 @@ class MemoryListItem(BaseModel):
     updated_at: datetime
     location: MemoryListItemLocation | None = None
     observed_at: str | None = None
+    source_ref: _StrOrNone = None
 
     @field_validator("observed_at")
     @classmethod
@@ -884,6 +894,14 @@ MeasurementAggregate = Literal["avg", "min", "max", "sum", "count", "last"]
 
 ``"last"`` is the most recent value in the bucket by ``measured_at``. Mirrors
 the server's ``VALID_AGGS``; echoed back as a plain ``str``."""
+
+MeasurementUnitMode = Literal["all", "unitless", "exact"]
+"""Unit selection of ``list_measurements`` (request side only, server v0.225.0+).
+
+``"all"``: any unit; ``"unitless"``: observations recorded without one;
+``"exact"``: the ``unit`` given, as recorded (case-sensitive, no alias, no
+conversion). Left out, the server reads ``"exact"`` when ``unit`` is given and
+``"all"`` otherwise. Mirrors the server's ``UNIT_MODES``."""
 
 
 class MeasurementResult(BaseModel):
@@ -939,6 +957,77 @@ class MeasurementSeries(BaseModel):
     agg: str
     series: list[SeriesBucket] = Field(default_factory=list)
     count: int
+
+
+class MeasurementMetric(BaseModel):
+    """One exact ``(metric, unit)`` pair of a ``list_measurement_metrics`` page.
+
+    Units are never merged or converted: ``kg``, ``KG`` and no unit
+    (``unit=None``) are three rows. ``count`` and the latest value cover the
+    observations of the pair the caller can read; of equal times the latest is
+    the one with the highest id.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    metric: str
+    unit: str | None = None
+    count: int
+    latest_value: float
+    latest_measured_at: datetime
+
+
+class MeasurementMetricList(BaseModel):
+    """One page of ``list_measurement_metrics`` (memory-cloud v0.225.0+, #3344).
+
+    ``count`` is the number of rows on this page, not of observations. While
+    ``has_more`` is true, pass ``next_cursor`` back as ``cursor``.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str = "success"
+    metrics: list[MeasurementMetric]
+    count: int
+    has_more: bool
+    next_cursor: str | None = None
+
+
+class MeasurementObservation(BaseModel):
+    """One raw observation of a ``list_measurements`` page.
+
+    ``unit`` is ``None`` for one recorded without a unit. The free-form
+    ``details`` of :meth:`KaguraClient.record_measurement` are not returned.
+    ``memory_id`` is the memory it was stored with (``observations`` of
+    :meth:`KaguraClient.remember`), ``None`` for a standalone one; an
+    observation of a memory the caller cannot read now is not listed.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    metric: str
+    value: float
+    unit: str | None = None
+    measured_at: datetime
+    memory_id: str | None = None
+
+
+class MeasurementList(BaseModel):
+    """One page of ``list_measurements`` (memory-cloud v0.225.0+, #3344).
+
+    Newest first; equal times by descending id. ``count`` is the number of
+    rows on this page. While ``has_more`` is true, pass ``next_cursor`` back
+    as ``cursor`` with the same filters.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str = "success"
+    measurements: list[MeasurementObservation]
+    count: int
+    has_more: bool
+    next_cursor: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -2544,9 +2633,10 @@ class PlanHeadroomNotice(BaseModel):
     value a newer server adds still parses. ``percentage`` is rounded down to
     one decimal (94.97 % reads 94.9). ``remedies`` names what helps:
     ``cleanup`` (forget memories or delete contexts; the total cap only),
-    ``wait`` (the daily reset), ``upgrade`` (a higher tier raises this cap)
-    or ``admin`` (a deployment without billing). ``help`` names those
-    remedies and what fails at 100 %, in at most 300 characters with no URL;
+    ``wait`` (the daily reset) or ``admin`` (a deployment without billing).
+    ``upgrade`` (a higher tier raises this cap) comes only from a server
+    before v0.221.0 (#3328). ``help`` names those remedies and what fails at
+    100 %, in at most 300 characters with no URL;
     ``resets_at`` is the next UTC midnight on the daily dimensions.
 
     ``plan`` is absent when the server could not resolve the plan, and
@@ -2971,7 +3061,8 @@ class ListMatchingResponse(_ContextEcho):
     do: ``memory_id``, ``summary``, ``type``, ``importance``, ``scope``,
     ``tags``, ``delivery_mode``, ``source_type``, ``created_at``,
     ``updated_at``, ``version`` (v0.113.0+), ``observed_at`` when set
-    (v0.127.0+) and ``details`` with ``include_details``. ``truncated`` /
+    (v0.127.0+), ``source_ref`` (v0.225.0+, #3346; ``"unknown"`` when none was
+    recorded) and ``details`` with ``include_details``. ``truncated`` /
     ``details_omitted`` report a ``max_chars`` cut (``details`` goes first).
     """
 
@@ -3433,9 +3524,9 @@ class SessionRollbackBlocked(BaseModel):
     Un-forgets the plan's memory limit has no room for stay deleted: they
     are neither skipped nor failed, their events stay unhandled and the
     rollback is not completed. Free space first (see ``remedies``: a plain
-    ``list[str]``, ``cleanup``, then ``upgrade`` where billing offers one or
-    ``admin`` where it does not), then make the same call; a call before
-    that restores none of them.
+    ``list[str]``, ``cleanup``, then ``admin`` on a deployment without
+    billing; ``upgrade`` comes only from a server before v0.221.0, #3328),
+    then make the same call; a call before that restores none of them.
 
     Attributes:
         cause: ``"memory_limit"`` (a plain ``str``).

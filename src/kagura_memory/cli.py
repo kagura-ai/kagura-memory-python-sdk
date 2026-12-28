@@ -78,6 +78,7 @@ from .models import (
     ListOrderBy,
     MeasurementAggregate,
     MeasurementPeriod,
+    MeasurementUnitMode,
     RecallOrder,
     RecallVerbosity,
     ResourceEventRequest,
@@ -158,6 +159,50 @@ def _blank_to_none(value: str | None) -> str | None:
     return value if value is not None and value.strip() else None
 
 
+def _source_ref_option(ctx, param, value: str | None) -> str | None:
+    """Refuse a blank ``--source-ref`` as a usage error.
+
+    Dropping it, as from an unset shell variable, would list every source.
+    """
+    if value is not None and not value.strip():
+        raise click.BadParameter("must not be empty; leave the option out to list every source")
+    return value
+
+
+def _measure_tags_option(ctx, param, value: str | None) -> str | None:
+    """Refuse a ``--tags`` of the measurement lists that names no tag, as a usage error.
+
+    Dropping it, as from an unset shell variable, would list every observation.
+    """
+    if value is not None and _parse_tags(value) is None:
+        raise click.BadParameter(
+            "must name at least one tag; leave the option out to list every observation"
+        )
+    return value
+
+
+def _observations_option(ctx, param, value: str | None) -> str | None:
+    """Refuse a blank ``--observations`` as a usage error.
+
+    Dropping it would store the memory without its observations.
+    """
+    if value is not None and not value.strip():
+        raise click.BadParameter(
+            "must not be empty; leave the option out to store a memory without observations"
+        )
+    return value
+
+
+def _idempotency_key_option(ctx, param, value: str | None) -> str | None:
+    """Refuse a blank ``--idempotency-key`` as a usage error.
+
+    Dropping it would send a write that is not safe to repeat.
+    """
+    if value is not None and not value.strip():
+        raise click.BadParameter("must not be empty; leave the option out to write without a key")
+    return value
+
+
 _DETAILS_EXAMPLE = '\'{"location": {"lat": 35.68, "lon": 139.76}}\''
 
 
@@ -190,6 +235,32 @@ def _parse_json_object(
     if not isinstance(parsed, dict):
         raise click.UsageError(
             f"{flag} must be a JSON object, got {type(parsed).__name__}. Example: {flag} {example}"
+        )
+    return parsed
+
+
+_OBSERVATIONS_EXAMPLE = '\'[{"metric": "weight_kg", "value": 71.5, "unit": "kg"}]\''
+
+
+def _parse_observations(value: str | None) -> list[dict[str, Any]] | None:
+    """Parse ``--observations``, a JSON array of objects, or None if unset.
+
+    A blank value is refused before this, by :func:`_observations_option`.
+
+    Raises:
+        click.UsageError: If the string is not valid JSON, or not an array of
+            objects.
+    """
+    if value is None:
+        return None
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as e:
+        raise click.UsageError(f"Invalid JSON for --observations: {_exc_message(e)}") from e
+    if not isinstance(parsed, list) or not all(isinstance(entry, dict) for entry in parsed):
+        raise click.UsageError(
+            "--observations must be a JSON array of objects. "
+            f"Example: --observations {_OBSERVATIONS_EXAMPLE}"
         )
     return parsed
 
@@ -682,6 +753,20 @@ def doctor(profile, json_output):
     help="Store each tag under the context's established spelling; lint reports each "
     "mapping as tag_normalized (server v0.93.0+).",
 )
+@click.option(
+    "--observations",
+    callback=_observations_option,
+    help="Numeric observations stored with this memory, all or nothing, as a JSON array "
+    f"of 1-50 objects (metric, value, unit, measured_at): {_OBSERVATIONS_EXAMPLE}. "
+    "Needs --idempotency-key (server v0.225.0+).",
+)
+@click.option(
+    "--idempotency-key",
+    callback=_idempotency_key_option,
+    help="Your own key for a write with --observations: repeating the same command with "
+    "it prints the first call's ids (replayed: true) and stores nothing; with other "
+    "arguments it is refused (idempotency_key_reused). 1-128 of A-Z a-z 0-9 . _ : -.",
+)
 def remember(
     context_id: str | None,
     summary: str,
@@ -699,6 +784,8 @@ def remember(
     observed_at: str | None,
     dedupe: DedupeMode | None,
     tags_normalize: bool,
+    observations: str | None,
+    idempotency_key: str | None,
 ) -> None:
     """
     Store a memory directly (without AI analysis).
@@ -718,8 +805,12 @@ def remember(
         --location "35.68,139.76,Tokyo HQ"
       kagura remember -s "Release 2.0 shipped" --content "..." --observed-at 2026-11-01
       kagura remember -s "Deploy key rotated" --content "..." --dedupe check
+      kagura remember -s "Morning weigh-in after the trip" --content "..." \\
+        --observations '[{"metric": "weight_kg", "value": 71.5, "unit": "kg"}]' \\
+        --idempotency-key weigh-in-2026-12-27
     """
     details_payload = _build_details(details, location)
+    observation_list = _parse_observations(observations)
 
     async def op(client: KaguraClient, ctx: str) -> dict[str, Any]:
         return await client.remember(
@@ -737,6 +828,8 @@ def remember(
             observed_at=_blank_to_none(observed_at),
             dedupe=dedupe,
             tags_normalize=tags_normalize,
+            observations=observation_list,
+            idempotency_key=idempotency_key,
         )
 
     _run_client_command(op, context_id)
@@ -1502,6 +1595,12 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
     '\'{"type": "task", "details.status": "open"}\'',
 )
 @click.option(
+    "--source-ref",
+    callback=_source_ref_option,
+    help="Only memories of this creation source: a memory's exact source_ref, or 'unknown' "
+    "(server v0.225.0+). The same as source_ref in --filters; give it one way only.",
+)
+@click.option(
     "--order-by",
     type=click.Choice(get_args(ListOrderBy)),
     help="Sort key (default updated_at; observed_at needs server v0.127.0+, event_start v0.152.0+)",
@@ -1516,7 +1615,7 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
     help="Response budget in characters, 10000-100000 (default 20000)",
 )
 def list_command(
-    context_id, filters, order_by, direction, cursor, limit, include_details, max_chars
+    context_id, filters, source_ref, order_by, direction, cursor, limit, include_details, max_chars
 ):
     """
     List every memory of a context that matches exact filters (server v0.93.0+).
@@ -1529,8 +1628,13 @@ def list_command(
       kagura list --filters '{"type": ["tech-debt"], "tags": ["status:open"]}'
       kagura list --filters '{"details.status": "open"}' --order-by created_at
       kagura list --order-by observed_at --direction asc --details
+      kagura list --source-ref unknown --filters '{"type": "fact"}'   # server v0.225.0+
     """
     filter_dict = _parse_json_object(filters, "--filters", '\'{"type": "task"}\'')
+    if source_ref is not None:
+        if filter_dict and "source_ref" in filter_dict:
+            raise click.UsageError("Give source_ref with --source-ref or in --filters, not both.")
+        filter_dict = {**(filter_dict or {}), "source_ref": source_ref}
 
     async def op(client: KaguraClient, ctx: str) -> dict[str, Any]:
         result = await client.list_matching(
@@ -2999,6 +3103,118 @@ def measure_series(context_id, metric, period, agg, start, end):
     _run_client_command(_op, context_id=None, needs_context=False)
 
 
+@measure.command(name="metrics")
+@click.argument("context_id")
+@click.option(
+    "--tags",
+    callback=_measure_tags_option,
+    help="Comma-separated tags: only observations stored with a memory that has them",
+)
+@click.option(
+    "--tags-match", type=click.Choice(["any", "all"]), help="With --tags (server default any)"
+)
+@click.option(
+    "--source-ref",
+    callback=_source_ref_option,
+    help="Only observations stored with a memory of this creation source (its exact "
+    "source_ref), or 'unknown'",
+)
+@click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
+@click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
+def measure_metrics(context_id, tags, tags_match, source_ref, limit, cursor):
+    """List what a context has recorded (server v0.225.0+).
+
+    One row per exact (metric, unit) pair, with its count and latest value;
+    units are never merged or converted. Page on with --cursor and the same
+    filters while has_more is true.
+
+    \b
+    Examples:
+      kagura measure metrics <context-id>
+      kagura measure metrics <context-id> --tags health,morning --tags-match all
+      kagura measure metrics <context-id> --limit 20 --cursor <next_cursor>
+    """
+
+    async def _op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
+        result = await client.list_measurement_metrics(
+            context_id,
+            tags=_parse_tags(tags),
+            tags_match=tags_match,
+            source_ref=source_ref,
+            limit=limit,
+            # The server refuses an empty cursor: a blank one is the first page.
+            cursor=_blank_to_none(cursor),
+        )
+        return result.model_dump(mode="json")
+
+    _run_client_command(_op, context_id=None, needs_context=False)
+
+
+@measure.command(name="list")
+@click.argument("context_id")
+@click.option("--metric", default=None, help="Exact series name. Default: every metric.")
+@click.option("--unit", default=None, help="Exact unit as recorded (case-sensitive).")
+@click.option(
+    "--unit-mode",
+    type=click.Choice(get_args(MeasurementUnitMode)),
+    default=None,
+    help="all, unitless (recorded without a unit) or exact (needs --unit). "
+    "Default: exact with --unit, else all.",
+)
+@click.option("--start", default=None, help="ISO 8601 start, inclusive (naive = UTC).")
+@click.option("--end", default=None, help="ISO 8601 end, exclusive (naive = UTC).")
+@click.option(
+    "--tags",
+    callback=_measure_tags_option,
+    help="Comma-separated tags: only observations stored with a memory that has them",
+)
+@click.option(
+    "--tags-match", type=click.Choice(["any", "all"]), help="With --tags (server default any)"
+)
+@click.option(
+    "--source-ref",
+    callback=_source_ref_option,
+    help="Only observations stored with a memory of this creation source (its exact "
+    "source_ref), or 'unknown'",
+)
+@click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
+@click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
+def measure_list(
+    context_id, metric, unit, unit_mode, start, end, tags, tags_match, source_ref, limit, cursor
+):
+    """List single observations, newest first (server v0.225.0+).
+
+    Without filters the pages cover every retained observation: no default
+    window and no 365-day limit, unlike `kagura measure series`. Page on with
+    --cursor and the same filters while has_more is true.
+
+    \b
+    Examples:
+      kagura measure list <context-id> --metric weight_kg --unit kg
+      kagura measure list <context-id> --unit-mode unitless --start 2026-09-01T00:00:00Z
+      kagura measure list <context-id> --source-ref unknown   # no recorded source
+    """
+
+    async def _op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
+        result = await client.list_measurements(
+            context_id,
+            metric=metric,
+            unit=unit,
+            unit_mode=unit_mode,
+            start=start,
+            end=end,
+            tags=_parse_tags(tags),
+            tags_match=tags_match,
+            source_ref=source_ref,
+            limit=limit,
+            # The server refuses an empty cursor: a blank one is the first page.
+            cursor=_blank_to_none(cursor),
+        )
+        return result.model_dump(mode="json")
+
+    _run_client_command(_op, context_id=None, needs_context=False)
+
+
 # =============================================================================
 # Setup Commands
 # =============================================================================
@@ -3083,11 +3299,11 @@ def _default_context_option(ctx, param, value: str | None) -> str | None:
 # `--tool-profile` / `--add-tools` on `kagura setup claude|codex|hermes|openclaw` (#300).
 _TOOL_PROFILE_HELP = (
     "Add ?profile=NAME to the upstream MCP URL (server v0.73.0+): the tools tools/list "
-    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.214.0); 'full' "
-    "lists every tool (75); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
+    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.225.0); 'full' "
+    "lists every tool (77); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
     "without describe_tools and guide; 'write' (v0.195.0+) lists only remember, "
-    "remember_batch, update_memory and forget. The server knows only these five "
-    "(case-sensitive) and fails tools/list for any other name. A profile is a view, "
+    "remember_batch, update_memory and forget. Names are case-sensitive, and the server "
+    "fails tools/list for one it does not know. A profile is a view, "
     "not an authorization boundary: tools/call reaches an unlisted tool too, except that "
     "the google views refuse describe_tools and guide (unknown_tool). A ?tools= "
     "allowlist already on the URL wins over it."

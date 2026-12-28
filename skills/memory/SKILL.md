@@ -58,6 +58,9 @@ kagura bootstrap --since 7d --format index --max-chars 5000
 kagura bootstrap --notices off                             # headless run (cron, CI): claims no notices (server v0.161.0+)
 kagura changes 2026-11-01T00:00:00Z --by-me
 kagura changes 7d --until 1d                               # days back (server v0.212.0+)
+# numbers over time (server v0.225.0+): what is recorded, then the single observations
+kagura measure metrics <context-id>
+kagura measure list <context-id> --metric weight_kg --unit kg
 ```
 
 When the `bootstrap` reply has `notices` (memory-cloud 0.161.0+), show each
