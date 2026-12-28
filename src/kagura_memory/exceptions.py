@@ -556,11 +556,15 @@ class KaguraCapacityLockedError(KaguraError):
 
     The overage figures use the server's own key names. A caller who is not
     a member of the locked workspace (reading a public context) gets every
-    figure and ``cleanup_url`` as ``None``.
+    figure and ``cleanup_url`` as ``None``. From v0.221.0 (#3328) an MCP
+    reply leaves ``cleanup_url`` out for everyone: read :attr:`help`, which
+    says how much to remove and what still works.
 
     Attributes:
         gate: Always ``"capacity"``.
         cleanup_url: The web page where the owner cleans up or re-subscribes.
+            REST only from memory-cloud v0.221.0 (#3328); ``None`` on an
+            error from an MCP call there.
         memory_count: Live memories in the workspace.
         memory_limit: The effective memory limit.
         over_memories: Memories to remove to unlock (0 when within the limit).

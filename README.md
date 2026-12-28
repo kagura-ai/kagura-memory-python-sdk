@@ -749,8 +749,9 @@ and the REST clients alike. All four are `KaguraError` subclasses:
   a context without a writable slot. Resource ingest raises it when the plan's allowance is 0.
 - `KaguraCapacityLockedError` — a Free workspace over its capacity is locked (memory-cloud
   0.99.0+): search and saving are refused until it is cleaned up or re-subscribed, while
-  listing, deleting, export and `get_usage` keep working. `cleanup_url` is the page to do it,
-  and `over_memories` / `over_bytes` (with `memory_count`, `memory_limit`, `used_bytes`,
+  listing, deleting, export and `get_usage` keep working. `help` names what to remove (MCP calls),
+  `cleanup_url` is the page to do it (from memory-cloud 0.221.0 on REST calls only, `None` on an
+  MCP call), and `over_memories` / `over_bytes` (with `memory_count`, `memory_limit`, `used_bytes`,
   `storage_limit_bytes`) say how far over it is. It is neither a quota nor a plan gate.
   `get_usage().capacity_lock` reports the same figures while the lock holds.
 - `KaguraPartialRollbackError` — `rollback_sleep_run` reversed only part of the run.

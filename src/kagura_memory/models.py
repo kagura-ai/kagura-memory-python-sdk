@@ -194,7 +194,9 @@ class CapacityLock(BaseModel):
         used_bytes: File bytes the owner can still delete.
         storage_limit_bytes: The effective storage limit in bytes.
         over_bytes: File bytes to remove to unlock.
-        cleanup_url: The web page to clean up or re-subscribe.
+        cleanup_url: The web page to clean up or re-subscribe. The MCP
+            ``get_usage`` sent it up to memory-cloud v0.220.0; from v0.221.0
+            (#3328) it is ``None`` there, so read ``help``.
         help: The server's next step: how much to remove and what still works
             (MCP ``get_usage``).
         purge_at: When the workspace's data is deleted if it is still over
@@ -2631,9 +2633,10 @@ class PlanHeadroomNotice(BaseModel):
     value a newer server adds still parses. ``percentage`` is rounded down to
     one decimal (94.97 % reads 94.9). ``remedies`` names what helps:
     ``cleanup`` (forget memories or delete contexts; the total cap only),
-    ``wait`` (the daily reset), ``upgrade`` (a higher tier raises this cap)
-    or ``admin`` (a deployment without billing). ``help`` names those
-    remedies and what fails at 100 %, in at most 300 characters with no URL;
+    ``wait`` (the daily reset) or ``admin`` (a deployment without billing).
+    ``upgrade`` (a higher tier raises this cap) comes only from a server
+    before v0.221.0 (#3328). ``help`` names those remedies and what fails at
+    100 %, in at most 300 characters with no URL;
     ``resets_at`` is the next UTC midnight on the daily dimensions.
 
     ``plan`` is absent when the server could not resolve the plan, and
@@ -3521,9 +3524,9 @@ class SessionRollbackBlocked(BaseModel):
     Un-forgets the plan's memory limit has no room for stay deleted: they
     are neither skipped nor failed, their events stay unhandled and the
     rollback is not completed. Free space first (see ``remedies``: a plain
-    ``list[str]``, ``cleanup``, then ``upgrade`` where billing offers one or
-    ``admin`` where it does not), then make the same call; a call before
-    that restores none of them.
+    ``list[str]``, ``cleanup``, then ``admin`` on a deployment without
+    billing; ``upgrade`` comes only from a server before v0.221.0, #3328),
+    then make the same call; a call before that restores none of them.
 
     Attributes:
         cause: ``"memory_limit"`` (a plain ``str``).
