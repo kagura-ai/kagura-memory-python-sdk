@@ -912,13 +912,17 @@ class KaguraClient:
                 memory, all or nothing (memory-cloud v0.225.0+, #3345): 1-50
                 dicts ``{"metric", "value", "unit"?, "measured_at"?}``, with
                 :meth:`record_measurement`'s rules for each (``measured_at``
-                may be a ``datetime``; without one the observation takes the
-                memory's creation time). Needs ``idempotency_key``. They are
-                read back with :meth:`list_measurements` and
-                :meth:`recall_series`, and are hidden while the memory is in
-                the trash. Not accepted on a stored conversation turn, nor on
-                an item of :meth:`remember_batch`. A server before v0.82.0
-                stores the memory **without** them. Keyword-only.
+                may be a ``datetime``; observations without one take the
+                memory's creation time, one microsecond apart in the order
+                given, so they read back in that order). Other keys,
+                ``details`` included, are refused. Needs ``idempotency_key``.
+                They are read back with :meth:`list_measurements` and
+                :meth:`recall_series` while the caller can read the memory:
+                in the trash it hides them, :meth:`restore_memory` brings
+                them back. They cost no memory quota. Not accepted on a
+                stored conversation turn, nor on an item of
+                :meth:`remember_batch`. A server before v0.82.0 stores the
+                memory **without** them. Keyword-only.
             idempotency_key: The caller's own key for this write, 1-128
                 characters of ``A-Z a-z 0-9 . _ : -``; required with
                 ``observations`` and refused without them. Repeating the call
@@ -929,7 +933,8 @@ class KaguraClient:
                 either: when the first call was cut off right after storing,
                 check ``supersedes`` / ``linked_memory_ids`` with
                 :meth:`reference`. A key belongs to the caller and the
-                context. Keyword-only.
+                context; :meth:`merge_contexts` does not copy it.
+                Keyword-only.
 
         Returns:
             API response with ``memory_id``, ``scope``, ``version`` (the
@@ -981,8 +986,10 @@ class KaguraClient:
             written: check ``result["status"]``.
 
             A write with ``observations`` adds ``measurement_ids`` (their
-            ids, in the order given) and, when it repeats an earlier call,
-            ``replayed: true`` (memory-cloud v0.225.0+, #3345).
+            ids, in the order given) and, only when it repeats an earlier
+            call, ``replayed: true`` (memory-cloud v0.225.0+, #3345). The ids
+            of a repeat are the first call's: measurement retention may have
+            deleted some, so some of those ids may be gone.
 
             From memory-cloud v0.142.0 (#2615) a success may carry
             ``plan_headroom``: one entry per plan dimension at or above 80 %
@@ -1047,8 +1054,8 @@ class KaguraClient:
                 "dedupe_unavailable"`` when ``dedupe="check"`` could not embed
                 the summary (nothing written), or ``code ==
                 "idempotency_key_reused"`` when ``idempotency_key`` was
-                already used with other arguments (nothing written). Match
-                ``code``, not the message.
+                already used with other arguments (nothing written; send a
+                new key for a new memory). Match ``code``, not the message.
         """
         _validate_memory_tags(tags)
         details = _details_with_tool_trigger(details, tool_trigger)
@@ -1177,6 +1184,11 @@ class KaguraClient:
                   #887): passing ``source_type`` on :meth:`remember` records origin
                   but no longer establishes trust — the client is untrusted by
                   contract, so it cannot mark its own writes ``"trusted"``.
+
+                ``source_ref`` is no filter here: memory-cloud v0.225.0+
+                (#3346) refuses it (``validation_error``), an older server
+                ignores it. Use :meth:`list_matching` or
+                :meth:`list_memories`.
             search_mode: Search strategy — "hybrid" (default), "semantic", or "keyword"
             context_ids: Search across multiple contexts (2–20 IDs).
                 When provided, ``context_id`` is not required.
@@ -1739,7 +1751,9 @@ class KaguraClient:
         Calls the ``recall_series`` MCP tool — a **deterministic query**, not
         search, over the lane written by :meth:`record_measurement`. Empty
         buckets are omitted. Buckets align to UTC boundaries, so a local day
-        may span two.
+        may span two. From v0.225.0 (#3345) an observation stored with a
+        memory (:meth:`remember`'s ``observations``) counts only while the
+        caller can read that memory, so not while it is in the trash.
 
         Requires memory-cloud server v0.54.0+ (#1333); older servers return
         an MCP "tool not found".
@@ -1804,19 +1818,22 @@ class KaguraClient:
         (``B`` before ``a``), unitless first. Units are never merged or
         converted. Read single values with :meth:`list_measurements` and time
         buckets of one metric with :meth:`recall_series`. With a filter,
-        ``count`` and the latest value cover the matching observations.
+        ``count`` and the latest value cover the matching observations. An
+        observation stored with a memory counts only while the caller can read
+        that memory, so not while it is in the trash.
 
         Args:
             context_id: Target context UUID.
             tags: Only observations stored with a memory that has these tags
-                (its current ones, exact spelling). A standalone observation
-                has no tags, so it never matches.
+                (its current ones, exact spelling), at most 50. A standalone
+                observation has no tags, so it never matches.
             tags_match: ``"any"`` (server default) or ``"all"``; needs
                 ``tags``.
             source_ref: Only observations stored with a memory of this
-                creation source: a memory's ``source_ref`` (see
+                creation source: the exact ``source_ref`` of a memory (see
                 :meth:`reference`), or ``"unknown"`` for memories without a
-                recorded one. A standalone observation matches neither.
+                recorded one. A standalone observation matches neither. Any
+                other value is a ``validation_error``.
             limit: Rows per page (server default 50, clamped to 1-100). It may
                 change between pages.
             cursor: ``next_cursor`` of the previous page: opaque, and valid
@@ -1872,6 +1889,8 @@ class KaguraClient:
         Without filters the pages cover every retained observation the caller
         can read: there is no default window and no 365-day limit, unlike
         :meth:`recall_series`, which aggregates one metric into time buckets.
+        An observation stored with a memory is listed only while the caller
+        can read that memory, so not while it is in the trash.
 
         Args:
             context_id: Target context UUID.
@@ -1883,17 +1902,21 @@ class KaguraClient:
                 ``unit`` is given, else ``"all"``. The server refuses a
                 combination that does not fit (``validation_error``).
             start: Window start, inclusive, as an ISO 8601 string or a
-                ``datetime`` (naive = UTC). Omit for no lower bound.
-            end: Window end, exclusive (naive = UTC). Omit for no upper bound.
+                ``datetime`` (naive = UTC). ISO 8601 only: ``"7d"`` is
+                refused, a Unix time is not read as one. Omit for no lower
+                bound.
+            end: Window end, exclusive, in the same forms. Omit for no upper
+                bound.
             tags: Only observations stored with a memory that has these tags
-                (its current ones, exact spelling). A standalone observation
-                has no tags, so it never matches.
+                (its current ones, exact spelling), at most 50. A standalone
+                observation has no tags, so it never matches.
             tags_match: ``"any"`` (server default) or ``"all"``; needs
                 ``tags``.
             source_ref: Only observations stored with a memory of this
-                creation source: a memory's ``source_ref`` (see
+                creation source: the exact ``source_ref`` of a memory (see
                 :meth:`reference`), or ``"unknown"`` for memories without a
-                recorded one. A standalone observation matches neither.
+                recorded one. A standalone observation matches neither. Any
+                other value is a ``validation_error``.
             limit: Rows per page (server default 50, clamped to 1-100). It may
                 change between pages.
             cursor: ``next_cursor`` of the previous page: opaque, and valid
@@ -3175,12 +3198,15 @@ class KaguraClient:
             from an older server). With ``version`` it describes who wrote
             that version's text. ``memory["source_ref"]`` (v0.225.0+, #3346)
             is the client registration that created the memory: an opaque
-            reference, the same for every memory that registration creates in
-            the workspace, or ``"unknown"`` when the server recorded none. It
-            is no user or client name and grants no access, an edit by
-            another client does not change it, and a client that registers
-            again gets a new one. List a source's memories with
-            :meth:`list_matching` or :meth:`list_memories`.
+            reference (``msrc_`` and 22 characters), the same for every memory
+            that registration creates in the workspace, or ``"unknown"`` when
+            the server recorded none (a web session, a server job, any memory
+            older than v0.225.0). An OAuth client, an API key and the agent a
+            key is bound to are registrations. It is no user or client name
+            and grants no access. An edit by another client, a restore and a
+            context merge do not change it; regenerating a key keeps it, a
+            client that registers again gets a new one. List a source's
+            memories with :meth:`list_matching` or :meth:`list_memories`.
             ``memory["search_index"]`` — ``{searchable:
             False, state}`` (memory-cloud v0.186.0+, #3033) — is present only
             while :meth:`recall` cannot find the memory yet: ``state`` is
@@ -4100,9 +4126,10 @@ class KaguraClient:
                 ``updated_after`` / ``updated_before`` (ISO 8601),
                 ``observed_after`` / ``observed_before`` (v0.127.0+),
                 ``source_uri_prefix``, ``trust_tier="trusted"``,
-                ``source_ref`` (v0.225.0+, #3346: a memory's ``source_ref``,
-                or ``"unknown"`` for memories without a recorded creation
-                source; :meth:`recall` refuses this filter), and
+                ``source_ref`` (v0.225.0+, #3346: the exact ``source_ref`` of
+                a memory, or ``"unknown"`` for memories without a recorded
+                creation source, one value and no list; :meth:`recall`
+                refuses this filter), and
                 ``details.<key>`` — a scalar matched with its stored JSON type
                 (``2`` is not ``2.0`` or ``"2"``). The server refuses an
                 unknown filter (``validation_error``).
@@ -4845,6 +4872,13 @@ class KaguraClient:
         model and belong to the same workspace, and the caller needs owner
         access to both.
 
+        From memory-cloud v0.225.0 (#3345) the source's measurements are
+        copied too: those stored with a copied memory under its copy, the
+        standalone ones as they are, all with new ids. The idempotency keys
+        of :meth:`remember` are not: the same call sent to the target is a new
+        write. A second merge of the same source copies everything again, so
+        counts and sums in the target double.
+
         Args:
             source_id: Context ID to copy memories from.
             target_id: Context ID to copy memories into.
@@ -4858,13 +4892,15 @@ class KaguraClient:
                 deleted source.
 
         Returns:
-            API response with ``merged``, ``pending_embedding``,
-            ``source_id`` / ``target_id`` (context UUIDs) and
-            ``delete_source``. Since memory-cloud v0.65.0 ``merged`` counts
-            memory **rows** copied, including rows not embedded yet;
-            ``pending_embedding`` says how many of them are not searchable
-            until the server embeds them in the target. Older servers counted
-            only embedded memories and send no ``pending_embedding``.
+            API response with ``merged``, ``merged_observations`` (how many
+            measurements were copied; v0.225.0+, absent on an older server),
+            ``pending_embedding``, ``source_id`` / ``target_id`` (context
+            UUIDs) and ``delete_source``. Since memory-cloud v0.65.0
+            ``merged`` counts memory **rows** copied, including rows not
+            embedded yet; ``pending_embedding`` says how many of them are not
+            searchable until the server embeds them in the target. Older
+            servers counted only embedded memories and send no
+            ``pending_embedding``.
 
         Raises:
             ValueError: If source_id and target_id are the same.
@@ -5662,9 +5698,10 @@ class KaguraClient:
                 Keyword-only, sent only when not ``None``; an older server
                 ignores the parameter.
             source_ref: Only memories of this creation source: another
-                item's ``source_ref``, or ``"unknown"`` for memories without a
-                recorded one (memory-cloud v0.225.0+, #3346). A reference
-                that matches nothing you can read is an empty page.
+                item's exact ``source_ref``, or ``"unknown"`` for memories
+                without a recorded one (memory-cloud v0.225.0+, #3346). A
+                reference that matches nothing you can read is an empty page;
+                a value of any other form is ``HTTP 422``.
                 Keyword-only, sent only when not ``None``; an older server
                 ignores the parameter and returns an **unfiltered** page
                 (every item then reads ``source_ref=None``).

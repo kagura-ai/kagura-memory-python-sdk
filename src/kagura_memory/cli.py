@@ -716,7 +716,8 @@ def doctor(profile, json_output):
 @click.option(
     "--idempotency-key",
     help="Your own key for a write with --observations: repeating the same command with "
-    "it prints the first call's ids (replayed: true) and stores nothing.",
+    "it prints the first call's ids (replayed: true) and stores nothing; with other "
+    "arguments it is refused (idempotency_key_reused). 1-128 of A-Z a-z 0-9 . _ : -.",
 )
 def remember(
     context_id: str | None,
@@ -1546,6 +1547,11 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
     '\'{"type": "task", "details.status": "open"}\'',
 )
 @click.option(
+    "--source-ref",
+    help="Only memories of this creation source: a memory's exact source_ref, or 'unknown' "
+    "(server v0.225.0+). The same as source_ref in --filters; give it one way only.",
+)
+@click.option(
     "--order-by",
     type=click.Choice(get_args(ListOrderBy)),
     help="Sort key (default updated_at; observed_at needs server v0.127.0+, event_start v0.152.0+)",
@@ -1560,7 +1566,7 @@ def changes(since, context_id, until, kinds, cursor, limit, session_id, by_me, m
     help="Response budget in characters, 10000-100000 (default 20000)",
 )
 def list_command(
-    context_id, filters, order_by, direction, cursor, limit, include_details, max_chars
+    context_id, filters, source_ref, order_by, direction, cursor, limit, include_details, max_chars
 ):
     """
     List every memory of a context that matches exact filters (server v0.93.0+).
@@ -1573,9 +1579,14 @@ def list_command(
       kagura list --filters '{"type": ["tech-debt"], "tags": ["status:open"]}'
       kagura list --filters '{"details.status": "open"}' --order-by created_at
       kagura list --order-by observed_at --direction asc --details
-      kagura list --filters '{"source_ref": "unknown"}'   # server v0.225.0+
+      kagura list --source-ref unknown --filters '{"type": "fact"}'   # server v0.225.0+
     """
     filter_dict = _parse_json_object(filters, "--filters", '\'{"type": "task"}\'')
+    source = _blank_to_none(source_ref)
+    if source is not None:
+        if filter_dict and "source_ref" in filter_dict:
+            raise click.UsageError("Give source_ref with --source-ref or in --filters, not both.")
+        filter_dict = {**(filter_dict or {}), "source_ref": source}
 
     async def op(client: KaguraClient, ctx: str) -> dict[str, Any]:
         result = await client.list_matching(
@@ -3055,7 +3066,8 @@ def measure_series(context_id, metric, period, agg, start, end):
 )
 @click.option(
     "--source-ref",
-    help="Only observations stored with a memory of this creation source, or 'unknown'",
+    help="Only observations stored with a memory of this creation source (its exact "
+    "source_ref), or 'unknown'",
 )
 @click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
 @click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
@@ -3069,6 +3081,7 @@ def measure_metrics(context_id, tags, tags_match, source_ref, limit, cursor):
     \b
     Examples:
       kagura measure metrics <context-id>
+      kagura measure metrics <context-id> --tags health,morning --tags-match all
       kagura measure metrics <context-id> --limit 20 --cursor <next_cursor>
     """
 
@@ -3079,7 +3092,8 @@ def measure_metrics(context_id, tags, tags_match, source_ref, limit, cursor):
             tags_match=tags_match,
             source_ref=_blank_to_none(source_ref),
             limit=limit,
-            cursor=cursor,
+            # The server refuses an empty cursor: a blank one is the first page.
+            cursor=_blank_to_none(cursor),
         )
         return result.model_dump(mode="json")
 
@@ -3108,7 +3122,8 @@ def measure_metrics(context_id, tags, tags_match, source_ref, limit, cursor):
 )
 @click.option(
     "--source-ref",
-    help="Only observations stored with a memory of this creation source, or 'unknown'",
+    help="Only observations stored with a memory of this creation source (its exact "
+    "source_ref), or 'unknown'",
 )
 @click.option("--limit", type=click.IntRange(1, 100), help="Rows per page (default 50)")
 @click.option("--cursor", help="next_cursor of the previous page (repeat the same filters)")
@@ -3125,6 +3140,7 @@ def measure_list(
     Examples:
       kagura measure list <context-id> --metric weight_kg --unit kg
       kagura measure list <context-id> --unit-mode unitless --start 2026-09-01T00:00:00Z
+      kagura measure list <context-id> --source-ref unknown   # no recorded source
     """
 
     async def _op(client: KaguraClient, _ctx: str) -> dict[str, Any]:
@@ -3139,7 +3155,8 @@ def measure_list(
             tags_match=tags_match,
             source_ref=_blank_to_none(source_ref),
             limit=limit,
-            cursor=cursor,
+            # The server refuses an empty cursor: a blank one is the first page.
+            cursor=_blank_to_none(cursor),
         )
         return result.model_dump(mode="json")
 
@@ -3233,8 +3250,8 @@ _TOOL_PROFILE_HELP = (
     "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.225.0); 'full' "
     "lists every tool (77); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
     "without describe_tools and guide; 'write' (v0.195.0+) lists only remember, "
-    "remember_batch, update_memory and forget. The server knows only these five "
-    "(case-sensitive) and fails tools/list for any other name. A profile is a view, "
+    "remember_batch, update_memory and forget. Names are case-sensitive, and the server "
+    "fails tools/list for one it does not know. A profile is a view, "
     "not an authorization boundary: tools/call reaches an unlisted tool too, except that "
     "the google views refuse describe_tools and guide (unknown_tool). A ?tools= "
     "allowlist already on the URL wins over it."

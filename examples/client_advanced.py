@@ -156,12 +156,14 @@ async def main():
         # Merge contexts (opt-in, destructive — copies memories source -> target).
         # Since server v0.65.0 `merged` counts memory rows, including rows not
         # embedded yet; `pending_embedding` of them are not searchable until the
-        # server embeds them in the target (older servers do not send it).
+        # server embeds them in the target (older servers do not send it). From
+        # v0.225.0 measurements are copied too, counted in `merged_observations`.
         src, dst = os.getenv("KAGURA_MERGE_SOURCE"), os.getenv("KAGURA_MERGE_TARGET")
         if src and dst:
             result = await client.merge_contexts(source_id=src, target_id=dst)
             pending = result.get("pending_embedding", 0)
             print(f"Merged {result['merged']} memories into {dst} ({pending} still embedding)")
+            print(f"Copied {result.get('merged_observations', 0)} measurements")
 
 
 if __name__ == "__main__":

@@ -832,10 +832,11 @@ class MemoryListItem(BaseModel):
     text is response drift (``KaguraResponseError``).
 
     ``source_ref`` (memory-cloud v0.225.0+, #3346) is the client registration
-    that created the memory, an opaque reference that is stable within the
-    workspace, or ``"unknown"`` when the server recorded none (every memory
-    older than the feature). An edit by another client does not change it. It
-    names nobody and grants nothing. ``None`` on an older server.
+    that created the memory, an opaque reference (``msrc_…``) that is stable
+    within the workspace, or ``"unknown"`` when the server recorded none (a
+    web session, or any memory older than the feature). An edit by another
+    client does not change it. It names nobody and grants nothing. ``None`` on
+    an older server.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -996,7 +997,8 @@ class MeasurementObservation(BaseModel):
     ``unit`` is ``None`` for one recorded without a unit. The free-form
     ``details`` of :meth:`KaguraClient.record_measurement` are not returned.
     ``memory_id`` is the memory it was stored with (``observations`` of
-    :meth:`KaguraClient.remember`), ``None`` for a standalone one.
+    :meth:`KaguraClient.remember`), ``None`` for a standalone one; an
+    observation of a memory the caller cannot read now is not listed.
     """
 
     model_config = ConfigDict(extra="ignore")

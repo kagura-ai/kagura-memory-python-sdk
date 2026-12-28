@@ -11,7 +11,11 @@ tags and an observation names its ``memory_id``.
 
 **Creation source** (memory-cloud#3346). ``source_ref`` on ``reference``'s
 memory and on both memory lists, ``"unknown"`` when none was recorded, and a
-filter on the lists and the two measurement lists. ``recall`` has none.
+filter on the lists and the two measurement lists. ``recall`` has none and
+refuses one in ``filters``.
+
+**A context merge** (memory-cloud#3345) counts the observations it copied in
+``merged_observations``.
 
 Every optional argument is sent only when set, so an older server never sees
 it; an older server has no such tools and answers "tool not found".
@@ -35,6 +39,7 @@ from kagura_memory import (
     KaguraError,
     KaguraNotFoundError,
     KaguraResponseError,
+    ListMatchingResponse,
     MeasurementList,
     MeasurementMetricList,
     MemoryListItem,
@@ -330,6 +335,32 @@ def test_measure_list_command(monkeypatch: pytest.MonkeyPatch) -> None:
     assert json.loads(result.output)["measurements"][0]["id"] == OBS
 
 
+@pytest.mark.parametrize(
+    ("command", "method", "reply"),
+    [
+        ("metrics", "list_measurement_metrics", MeasurementMetricList.model_validate(METRICS_PAGE)),
+        ("list", "list_measurements", MeasurementList.model_validate(OBSERVATIONS_PAGE)),
+    ],
+    ids=["metrics", "list"],
+)
+def test_measure_commands_take_every_parent_filter(
+    monkeypatch: pytest.MonkeyPatch, command: str, method: str, reply: Any
+) -> None:
+    """Tags, their match mode and the source go to both lists; a blank cursor is the first page.
+
+    The server refuses an empty cursor, so a script's ``--cursor "$cursor"``
+    has to work before there is one.
+    """
+    client = _cli_client(monkeypatch, **{method: reply})
+    args = ["measure", command, CTX, "--tags", "a,b", "--tags-match", "all"]
+    args += ["--source-ref", "unknown", "--cursor", ""]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    kwargs = getattr(client, method).await_args.kwargs
+    assert (kwargs["tags"], kwargs["tags_match"]) == (["a", "b"], "all")
+    assert (kwargs["source_ref"], kwargs["cursor"]) == ("unknown", None)
+
+
 @pytest.mark.parametrize("args", [["--limit", "0"], ["--limit", "101"], ["--unit-mode", "none"]])
 def test_measure_list_refuses_a_bad_option(args: list[str]) -> None:
     result = CliRunner().invoke(main, ["measure", "list", CTX, *args])
@@ -435,7 +466,8 @@ async def test_a_key_used_for_another_request_is_refused() -> None:
     refused = {
         "status": "error",
         "error": "idempotency_key_reused",
-        "message": "idempotency_key was already used with a different request",
+        "message": "idempotency_key was already used with a different request. Nothing was "
+        "written; send a new key for a new memory.",
     }
     async with kagura_client_on(_handler(refused, [])) as client:
         with pytest.raises(KaguraError, match="already used") as err:
@@ -443,6 +475,48 @@ async def test_a_key_used_for_another_request_is_refused() -> None:
                 CTX, "s", "c", observations=[{"metric": "m", "value": 1}], idempotency_key=KEY
             )
     assert err.value.code == "idempotency_key_reused"
+
+
+@pytest.mark.asyncio
+async def test_a_batch_item_with_observations_is_that_items_error() -> None:
+    """``remember_batch`` has neither argument; the server refuses an item that carries one."""
+    for name in ("observations", "idempotency_key"):
+        assert name not in inspect.signature(KaguraClient.remember_batch).parameters
+    rows = [
+        {"index": 0, "status": "success", "memory_id": MEM},
+        {
+            "index": 1,
+            "status": "error",
+            "error": "invalid_argument",
+            "message": "item does not accept idempotency_key (single remember only), "
+            "observations (single remember only).",
+        },
+    ]
+    reply = {"status": "partial", "results": rows, "count": 2, "succeeded": 1}
+    reply |= {"candidates": 0, "failed": 1, "skipped": 0}
+    item = {"summary": "Morning weigh-in", "content": "scale", "type": "note"}
+    refused = {**item, "observations": [{"metric": "m", "value": 1}], "idempotency_key": KEY}
+    async with kagura_client_on(_handler(reply, [])) as client:
+        result = await client.remember_batch(CTX, [item, refused])
+    assert result.results[1].error == "invalid_argument"
+
+
+@pytest.mark.asyncio
+async def test_a_merge_reports_the_observations_it_copied() -> None:
+    """The reply passes through; a server before v0.225.0 sends no such count."""
+    reply = {
+        "status": "success",
+        "message": "Merged 3 memories from source to target.",
+        "merged": 3,
+        "merged_observations": 7,
+        "pending_embedding": 0,
+        "source_id": CTX,
+        "target_id": MEM,
+        "delete_source": False,
+    }
+    async with kagura_client_on(_handler(reply, [])) as client:
+        result = await client.merge_contexts(CTX, MEM)
+    assert (result["merged"], result["merged_observations"]) == (3, 7)
 
 
 def test_a_standalone_observation_has_no_memory() -> None:
@@ -542,8 +616,47 @@ async def test_reference_returns_the_source_as_sent() -> None:
     assert memory["source_ref"] == SOURCE
 
 
-def test_recall_takes_no_source_argument() -> None:
+@pytest.mark.asyncio
+async def test_recall_refuses_a_source_filter() -> None:
+    """``recall`` has no such argument, and one in ``filters`` is the server's refusal."""
     assert "source_ref" not in inspect.signature(KaguraClient.recall).parameters
+    refused = {
+        "status": "error",
+        "error": "validation_error",
+        "message": "source_ref is a filter of list; recall does not filter by source",
+    }
+    async with kagura_client_on(_handler(refused, [])) as client:
+        with pytest.raises(KaguraError, match="recall does not filter") as err:
+            await client.recall(CTX, "weigh-in", filters={"source_ref": SOURCE})
+    assert err.value.code == "validation_error"
+
+
+@pytest.mark.parametrize(
+    ("args", "filters"),
+    [
+        (["--source-ref", SOURCE], {"source_ref": SOURCE}),
+        (
+            ["--source-ref", "unknown", "--filters", '{"type": "fact"}'],
+            {"type": "fact", "source_ref": "unknown"},
+        ),
+        (["--source-ref", SOURCE, "--filters", f'{{"source_ref": "{SOURCE}"}}'], None),
+        (["--source-ref", " "], None),
+    ],
+)
+def test_list_command_source_ref(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], filters: dict[str, Any] | None
+) -> None:
+    """``--source-ref`` is the ``source_ref`` filter; blank is unset, given twice is an error."""
+    reply = {"status": "success", "memories": [], "count": 0, "total": 0, "has_more": False}
+    client = _cli_client(monkeypatch, list_matching=ListMatchingResponse.model_validate(reply))
+    result = CliRunner().invoke(main, ["list", *args])
+    if "--filters" in args and filters is None:
+        assert result.exit_code == 2
+        assert "--source-ref" in result.output
+        client.list_matching.assert_not_awaited()
+        return
+    assert result.exit_code == 0, result.output
+    assert client.list_matching.await_args.kwargs["filters"] == filters
 
 
 # ---------------------------------------------------------------------------
@@ -568,16 +681,30 @@ def test_new_models_are_exported() -> None:
         (KaguraClient.list_measurement_metrics, ["v0.225.0", "#3344", "never merged"]),
         (
             KaguraClient.list_measurements,
-            ["v0.225.0", "#3344", "no default window", "same context and filters"],
+            [
+                "v0.225.0",
+                "#3344",
+                "no default window",
+                "same context and filters",
+                "ISO 8601 only",
+                "at most 50",
+            ],
         ),
         (
             KaguraClient.remember,
-            ["#3345", "``measurement_ids``", "``replayed: true``", "idempotency_key_reused"],
+            ["#3345", "``measurement_ids``", "``replayed: true``", "idempotency_key_reused"]
+            + ["in the order given", "a new key", "some of those ids may be gone"],
         ),
+        (KaguraClient.recall, ["``source_ref`` is no filter here"]),
+        (KaguraClient.recall_series, ["#3345", "only while the caller can read that memory"]),
+        (KaguraClient.merge_contexts, ["``merged_observations``", "v0.225.0", "a new write"]),
         (KaguraClient.remember_batch, ["refuses an item that carries one"]),
-        (KaguraClient.reference, ['``memory["source_ref"]``', "#3346", '``"unknown"``']),
+        (
+            KaguraClient.reference,
+            ['``memory["source_ref"]``', "#3346", '``"unknown"``', "``msrc_``"],
+        ),
         (KaguraClient.list_matching, ["``source_ref``", "#3346", ":meth:`recall` refuses"]),
-        (KaguraClient.list_memories, ["#3346", "**unfiltered** page"]),
+        (KaguraClient.list_memories, ["#3346", "**unfiltered** page", "``HTTP 422``"]),
         (MemoryListItem, ["``source_ref``", "v0.225.0", "grants nothing"]),
     ],
     ids=lambda v: getattr(v, "__qualname__", "terms"),
