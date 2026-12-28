@@ -393,7 +393,8 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
         if not (cursor := rows.next_cursor):
             break
     # A memory and its observations in one write, both or neither (server v0.225.0+).
-    # Repeating the call with the same key returns the same ids (replayed: True).
+    # Repeating the call with the same key returns the same ids (replayed: True); the key with
+    # other arguments is a KaguraError with code "idempotency_key_reused", nothing written.
     weighed = await client.remember(
         context_id="dev", summary="Weighed in after the trip", content="morning, scale A",
         tags=["health"], idempotency_key="weigh-in-2026-12-27",
@@ -403,7 +404,7 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     print([(o.value, o.memory_id) for o in tagged.measurements])  # standalone rows have no tags
 
     # Creation source (server v0.225.0+): the client registration that created a memory, an
-    # opaque reference or "unknown". It names nobody and grants nothing; recall has no filter.
+    # opaque reference or "unknown". It names nobody and grants nothing; recall refuses the filter.
     source = (await client.reference("dev", weighed["memory_id"]))["memory"]["source_ref"]
     same = await client.list_memories(context_id="dev", source_ref=source)
     legacy = await client.list_matching("dev", filters={"source_ref": "unknown"})
@@ -990,7 +991,7 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
-| [0.60.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0600) | 0.225.0 | `list_measurement_metrics` and `list_measurements`, `kagura measure metrics` / `list`: what a context has recorded and its single observations; `remember(observations=, idempotency_key=)`: a memory and its observations in one write that can be repeated safely; `source_ref`, the creation source, on `reference` and the memory lists, with a filter there and on the measurement lists (0.225.0) |
+| [0.60.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0600) | 0.225.0 | `list_measurement_metrics` and `list_measurements`, `kagura measure metrics` / `list`: what a context has recorded and its single observations; `remember(observations=, idempotency_key=)`: a memory and its observations in one write that can be repeated safely; `source_ref`, the creation source, on `reference` and the memory lists, with a filter there and on the measurement lists, `kagura list --source-ref`; `merge_contexts` counts copied measurements in `merged_observations` (0.225.0) |
 | [0.59.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0590) | 0.214.0 | `origin` on `recall` rows and `reference`: whose record it is when not your own (0.214.0); `BootstrapResponse.questions` (`SleepQuestions`), `SleepReportDetail.withheld`, eight `lane_*` / `bundles_*` counters of `RollbackSummary`, `SearchConfig.sleep_jobs`, `workspace` events in the operation history (0.213.0); `changes_since` takes `"<N>d"`, `UserFactsLaneStats` and the lane caps in `get_context_info`, `argument` / `example` in error `details` (0.212.0) |
 | [0.58.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0580) | 0.211.0 | `ForgetContextMismatch` and `ForgetIdResult.context_mismatch` for a by-id `forget` of a memory in another context, `update_memory` by `memory_id` names the edited memory's context (0.211.0); `--mcp-url` on `resource ingest` / `ingest-batch` / `import` and `secret put` / `rotate` / `grant`, which stop before sending a typed value to a server only a current-directory `.kagura.json` names; `filelock>=4.3.0` in the ingest extras |
 | [0.57.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0570) | 0.210.0 | `restore_memory`, `RestoreMemoryResult` and `kagura restore` (no default context), `restored` events in the change log (0.208.0); `rollback_session`'s `blocked` status and `SessionRollbackBlocked`, the context of each `forget` row (0.209.0); `kagura bootstrap --notices off` for headless runs (0.161.0); docs for `also_current`, `target_superseded_by`, `matched`, the new write hints and Japanese `event_phrase` |
@@ -1221,7 +1222,7 @@ kagura changes 2026-11-04T09:00:00Z --by-me --limit 20   # own writes (v0.114.0+
 kagura list --filters '{"type": "task", "details.status": "open"}'   # exact filters + total (v0.93.0+)
 kagura list --order-by observed_at --direction asc --details   # observed_at order needs v0.127.0+; page with --cursor
 kagura list --order-by event_start --direction asc   # event date order (v0.152.0+); no event date sorts last
-kagura list --filters '{"source_ref": "unknown"}'    # no recorded creation source (v0.225.0+); or a memory's source_ref
+kagura list --source-ref unknown                     # no recorded creation source (v0.225.0+); or a memory's source_ref
 kagura update-memory -m "memory-uuid" --dismiss-supersede-candidate   # server v0.65.0+
 kagura update-memory -m "memory-uuid" --accept-supersede-candidate    # server v0.126.0+
 kagura update-memory -m "memory-uuid" --observed-at 2026-11-01        # when it held (server v0.127.0+)
@@ -1425,8 +1426,8 @@ What `tools/list` shows: since memory-cloud 0.93.0 a bare `/mcp` URL lists the
 lists every tool (77). `google` and its alias `microsoft` (memory-cloud 0.158.0+) list
 the `core` tools without `describe_tools` and `guide`, and `write` (memory-cloud 0.195.0+)
 only `remember`, `remember_batch`, `update_memory` and `forget`, for an agent that only
-saves memories. The server knows only these five (`full`, `core`, `google`, `microsoft`,
-`write`; case-sensitive) and fails `tools/list` for any other name, which leaves Claude Code with no Kagura tools. Setup leaves that list to the server and refuses only a blank name or one
+saves memories. Names are case-sensitive, and the server fails `tools/list` for one it does
+not know, which leaves Claude Code with no Kagura tools. Setup leaves that list to the server and refuses only a blank name or one
 starting with `-` (exit 2), which the stored `kagura-mcp` arguments would read as a
 flag. `--add-tools` lists more tools on top of the profile, e.g. `--add-tools
 explore`: `recall`'s `explore_hints` need `explore` listed (memory-cloud 0.135.0

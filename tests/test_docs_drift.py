@@ -172,6 +172,10 @@ _STALE_PHRASES = [
     "every tool (75)",
     "tools on 0.214.0",
     "tools on v0.214.0",
+    # memory-cloud v0.222.0 (#3335) adds another alias of the google profile.
+    "The server knows only these",
+    # 0.60.0 follows server v0.225.0 as released.
+    "written against the unreleased",
 ]
 
 
@@ -989,12 +993,17 @@ def test_compat_0_60_section() -> None:
         "`recall` refuses the filter",
         "lists 77 (75 before)",
         "No call was made",
+        "`merged_observations`",
+        "ISO 8601 only",
+        "releases/tag/v0.225.0",
     ):
         assert term in section, f"the section lacks {term!r}"
     assert "**How this was checked.**" in section
+    for draft in ("in development", "planned contract", "Before the release"):
+        assert draft not in section, f"the section still reads like a draft: {draft!r}"
     assert "**Passed through with no SDK change.**" in section
     not_wrapped = section.split("**Not wrapped.**", 1)[1]
-    for term in ("/measurements/metrics", "`?profile=muse`"):
+    for term in ("/measurements/metrics", "`PATCH /api/v1/memory/{id}`"):
         assert term in not_wrapped, f"the Not wrapped list lacks {term!r}"
     assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
 
