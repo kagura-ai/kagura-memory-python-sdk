@@ -2024,9 +2024,10 @@ class KaguraClient:
         and ``total_available`` reports the real count. Callers loading a
         complete policy set should check ``truncated`` and re-call with a larger
         ``cap`` (up to the server maximum). Note that :meth:`list_memories` is
-        not a substitute for paging the pinned set — its responses do not carry
-        ``delivery_mode``/pinned state, so it cannot reconstruct the pinned
-        subset; use this method with a sufficient ``cap`` instead.
+        not a substitute for paging the pinned set: it has no ``delivery_mode``
+        filter, and its rows carry ``delivery_mode`` only from memory-cloud
+        v0.231.0 (#3376; ``None`` before). Use this method with a sufficient
+        ``cap`` instead.
 
         Args:
             context_id: Target context UUID.

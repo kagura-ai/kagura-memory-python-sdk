@@ -183,6 +183,8 @@ _STALE_PHRASES = [
     # memory-cloud v0.231.0 (#3376) adds date bounds to the REST memory list.
     "This REST route has no",
     "has no observed filters",
+    # memory-cloud v0.231.0 (#3376) returns delivery_mode on the REST list rows.
+    "``delivery_mode``/pinned state",
     # memory-cloud v0.226.0 (#3351) answers replayed: false on a first write.
     "only when it repeats an earlier",
 ]
