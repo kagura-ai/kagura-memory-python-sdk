@@ -839,6 +839,27 @@ class MemoryListItem(BaseModel):
     web session, or any memory older than the feature). An edit by another
     client does not change it. It names nobody and grants nothing. ``None`` on
     an older server.
+
+    From memory-cloud v0.231.0 (#3376) a row also carries the fields below,
+    each ``None`` on an older server, which sends none of them, and when the
+    SDK cannot read the value:
+
+    - ``event_start`` / ``event_end``: the days the event began and ended
+      (``YYYY-MM-DD``, equal for a one-day event); both ``None`` for a memory
+      without event dates.
+    - ``tags``: the memory's tags, ``[]`` when it has none. So ``None`` here
+      means a server before v0.231.0, not "no tags".
+    - ``context_id``: the context it belongs to; ``None`` for a memory
+      without one.
+    - ``delivery_mode``: ``"always"`` (pinned), ``"on_recall"`` or
+      ``"on_trigger"``, a plain ``str``.
+    - ``measurement_count``: how many measurements are stored with the memory
+      (``observations`` of :meth:`KaguraClient.remember`). The server sends
+      it only when positive, so ``None`` means none, never ``0``, or that the
+      server could not read the counts for the page.
+
+    ``content`` and ``details`` are not on a row: read them with
+    :meth:`KaguraClient.reference`.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -853,6 +874,12 @@ class MemoryListItem(BaseModel):
     location: MemoryListItemLocation | None = None
     observed_at: str | None = None
     source_ref: _StrOrNone = None
+    event_start: _StrOrNone = None
+    event_end: _StrOrNone = None
+    tags: Annotated[list[str] | None, _fail_open(None)] = None
+    context_id: _StrOrNone = None
+    delivery_mode: _StrOrNone = None
+    measurement_count: _IntOrNone = None
 
     @field_validator("observed_at")
     @classmethod
@@ -3062,7 +3089,8 @@ class ListMatchingResponse(_ContextEcho):
     ``tags``, ``delivery_mode``, ``source_type``, ``created_at``,
     ``updated_at``, ``version`` (v0.113.0+), ``observed_at`` when set
     (v0.127.0+), ``source_ref`` (v0.225.0+, #3346; ``"unknown"`` when none was
-    recorded) and ``details`` with ``include_details``. ``truncated`` /
+    recorded), ``measurement_count`` when the memory has measurements
+    (v0.230.0+, #3372) and ``details`` with ``include_details``. ``truncated`` /
     ``details_omitted`` report a ``max_chars`` cut (``details`` goes first).
     """
 
@@ -3373,6 +3401,11 @@ class ToolDescriptions(BaseModel):
     query lists more (``?profile=full``, ``?add_tools=a,b``, ``?tools=a,b``);
     ``url_error`` is the message ``tools/list`` fails with when the URL's
     selection is broken. Keys a newer server adds stay in ``model_extra``.
+
+    On a URL with ``?strict=1`` (memory-cloud v0.229.0+, #3363) an unlisted
+    tool cannot be called, so none is named: ``tools`` is empty, an unlisted
+    name in ``names`` is ``unknown``, ``url`` holds only a ``note`` and
+    ``model_extra["strict"]`` is ``True``.
     """
 
     model_config = ConfigDict(extra="allow")

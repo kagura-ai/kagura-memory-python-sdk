@@ -176,6 +176,17 @@ _STALE_PHRASES = [
     "The server knows only these",
     # 0.60.0 follows server v0.225.0 as released.
     "written against the unreleased",
+    # 0.61.0: the SDK is checked against memory-cloud v0.231.0.
+    "Checked against memory-cloud up to **v0.225.0**",
+    "tools on 0.225.0",
+    "tools on v0.225.0",
+    # memory-cloud v0.231.0 (#3376) adds date bounds to the REST memory list.
+    "This REST route has no",
+    "has no observed filters",
+    # memory-cloud v0.231.0 (#3376) returns delivery_mode on the REST list rows.
+    "``delivery_mode``/pinned state",
+    # memory-cloud v0.226.0 (#3351) answers replayed: false on a first write.
+    "only when it repeats an earlier",
 ]
 
 
@@ -1004,6 +1015,41 @@ def test_compat_0_60_section() -> None:
     assert "**Passed through with no SDK change.**" in section
     not_wrapped = section.split("**Not wrapped.**", 1)[1]
     for term in ("/measurements/metrics", "`PATCH /api/v1/memory/{id}`"):
+        assert term in not_wrapped, f"the Not wrapped list lacks {term!r}"
+    assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
+
+
+def test_compat_0_61_section() -> None:
+    """The 0.61.0 section names its ceiling (memory-cloud v0.231.0), floors and omissions."""
+    section = _compat_sections()["0.61.0"]
+    assert _ceiling(section) == "0.231.0"
+    floors = _min_line(section)
+    for floor in (
+        "0.231.0 `list_memories(created_after=",
+        "`MemoryListItem.tags`",
+        "0.230.0 `measurement_count`",
+    ):
+        assert floor in floors, f"the Min memory-cloud line lacks {floor!r}"
+    for issue in ("3376", "3372", "3363", "3351", "3367", "3368", "3371", "3360", "3374"):
+        assert f"memory-cloud/issues/{issue})" in section, f"the section lacks #{issue}"
+    for term in (
+        "returns an unfiltered page",
+        "MCP-STRICT-001",
+        "`replayed: false`",
+        "never `0` or `null`",
+        "lists 77",
+        "No call was made",
+        "releases/tag/v0.231.0",
+        '`details["management_mode"]`',
+        "There is no 0.227.0",
+    ):
+        assert term in section, f"the section lacks {term!r}"
+    assert "**How this was checked.**" in section
+    for draft in ("in development", "planned contract", "Before the release"):
+        assert draft not in section, f"the section still reads like a draft: {draft!r}"
+    assert "**Passed through with no SDK change.**" in section
+    not_wrapped = section.split("**Not wrapped.**", 1)[1]
+    for term in ("/api/v1/me/oauth/grants", "retained_feed_ids"):
         assert term in not_wrapped, f"the Not wrapped list lacks {term!r}"
     assert f"`MIN_SERVER_VERSION` stays **{MIN_SERVER_VERSION}**" in section
 

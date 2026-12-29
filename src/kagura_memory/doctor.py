@@ -833,8 +833,9 @@ async def _check_tool_listing(
     ``tools/call`` reaches an unlisted tool too, so a short list breaks no
     ``KaguraClient`` method — except on the ``google`` / ``microsoft`` views
     (memory-cloud v0.158.0+), which refuse ``describe_tools`` and ``guide``
-    at ``tools/call`` as well. It does decide what an MCP client following
-    ``tools/list`` sees.
+    at ``tools/call`` as well, and on a URL with ``?strict=1`` (v0.229.0+,
+    memory-cloud#3363), which refuses every unlisted tool. It does decide
+    what an MCP client following ``tools/list`` sees.
 
     ``api_key`` is the configured static key, if any: ``tools/list`` is the
     first call that sends it, so a 401 for a value without the ``kagura_``

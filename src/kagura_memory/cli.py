@@ -979,6 +979,9 @@ def recall(
     v0.214.0+). It is absent on your own, and on every row from an older
     server.
 
+    A row's measurement_count is the number of measurements stored with that
+    memory (server v0.230.0+); it is absent when there are none.
+
     --verbosity minimal and a --max-chars below 10000 need memory-cloud
     0.202.0+; --verbosity full needs --max-chars of at least 10000. Without
     --verbosity a small budget is sent as given (a deployment whose default
@@ -3299,14 +3302,15 @@ def _default_context_option(ctx, param, value: str | None) -> str | None:
 # `--tool-profile` / `--add-tools` on `kagura setup claude|codex|hermes|openclaw` (#300).
 _TOOL_PROFILE_HELP = (
     "Add ?profile=NAME to the upstream MCP URL (server v0.73.0+): the tools tools/list "
-    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.225.0); 'full' "
+    "shows. Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.231.0); 'full' "
     "lists every tool (77); 'google' and its alias 'microsoft' (v0.158.0+) list 'core' "
     "without describe_tools and guide; 'write' (v0.195.0+) lists only remember, "
     "remember_batch, update_memory and forget. Names are case-sensitive, and the server "
     "fails tools/list for one it does not know. A profile is a view, "
     "not an authorization boundary: tools/call reaches an unlisted tool too, except that "
-    "the google views refuse describe_tools and guide (unknown_tool). A ?tools= "
-    "allowlist already on the URL wins over it."
+    "the google views refuse describe_tools and guide (unknown_tool), and that a URL "
+    "with strict=1 (server v0.229.0+) refuses every unlisted tool (permission_denied). "
+    "A ?tools= allowlist already on the URL wins over it."
 )
 _ADD_TOOLS_HELP = (
     "Add ?add_tools= to the upstream MCP URL (server v0.129.0+): tools listed on top of "
