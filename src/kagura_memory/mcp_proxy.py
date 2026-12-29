@@ -386,14 +386,15 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "Set ?profile= on the upstream URL: the tools tools/list shows (server "
-            "v0.73.0+). Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.225.0); "
+            "v0.73.0+). Without it memory-cloud 0.93.0+ lists 'core' (22 tools on 0.231.0); "
             "'full' lists every tool (77); 'google' and its alias 'microsoft' (v0.158.0+) "
             "list 'core' without describe_tools and guide; 'write' (v0.195.0+) lists only "
             "remember, remember_batch, update_memory and forget. Names are case-sensitive, and "
             "the server fails tools/list for one it does not know. A profile is a view, "
             "not an authorization boundary: tools/call reaches unlisted tools too, except "
-            "that the google views refuse describe_tools and guide (unknown_tool). A ?tools= "
-            "allowlist already on the URL wins over it."
+            "that the google views refuse describe_tools and guide (unknown_tool), and that a "
+            "URL with strict=1 (server v0.229.0+) refuses every unlisted tool "
+            "(permission_denied). A ?tools= allowlist already on the URL wins over it."
         ),
     )
     parser.add_argument(

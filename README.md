@@ -243,7 +243,8 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
                                           limit=50, cursor=found["next_cursor"])
 
     # The account's other workspaces (memory-cloud v0.177.0+). list_workspaces is in the
-    # full profile but callable from any URL; a workspace-scoped API key sees its own only.
+    # full profile but callable from any URL (not from a ?strict=1 one that leaves it out);
+    # a workspace-scoped API key sees its own only.
     # found["other_workspaces"] (when present) counts the usable ones besides this one.
     for ws in (await client.list_workspaces()).workspaces:
         if ws.usable and not ws.current:
@@ -393,8 +394,9 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
         if not (cursor := rows.next_cursor):
             break
     # A memory and its observations in one write, both or neither (server v0.225.0+).
-    # Repeating the call with the same key returns the same ids (replayed: True); the key with
-    # other arguments is a KaguraError with code "idempotency_key_reused", nothing written.
+    # Repeating the call with the same key returns the same ids (replayed: True; a first write
+    # says False from v0.226.0, no key before that); the key with other arguments is a
+    # KaguraError with code "idempotency_key_reused", nothing written.
     weighed = await client.remember(
         context_id="dev", summary="Weighed in after the trip", content="morning, scale A",
         tags=["health"], idempotency_key="weigh-in-2026-12-27",
@@ -402,12 +404,24 @@ async with KaguraClient(api_key="kagura_...", mcp_url="https://...") as client:
     print(weighed["measurement_ids"])
     tagged = await client.list_measurements(context_id="dev", tags=["health"])
     print([(o.value, o.memory_id) for o in tagged.measurements])  # standalone rows have no tags
+    # How many measurements a memory has: measurement_count on reference, recall and
+    # list_matching rows (server v0.230.0+), absent when there are none.
+    memory = (await client.reference("dev", weighed["memory_id"]))["memory"]
+    print(memory.get("measurement_count", 0))
 
     # Creation source (server v0.225.0+): the client registration that created a memory, an
     # opaque reference or "unknown". It names nobody and grants nothing; recall refuses the filter.
     source = (await client.reference("dev", weighed["memory_id"]))["memory"]["source_ref"]
     same = await client.list_memories(context_id="dev", source_ref=source)
     legacy = await client.list_matching("dev", filters={"source_ref": "unknown"})
+
+    # Dates on the REST memory list (server v0.231.0+): created_*, observed_* and event_*,
+    # lower bound inclusive, upper exclusive. An older server ignores them and returns an
+    # unfiltered page, whose rows read tags=None.
+    march = await client.list_memories(context_id="dev", created_after="2026-03-01",
+                                       created_before="2026-04-01")
+    for m in march.memories:  # measurement_count is None when the memory has none
+        print(m.summary, m.tags, m.event_start, m.measurement_count)
 
     # Supersede — store a newer version WITHOUT destroying history (server v0.45.0+).
     # The old memory is shadowed, not deleted: it leaves default recall but stays
@@ -988,15 +1002,15 @@ The same client also provisions **member API keys** (memory-cloud [#1165](https:
 
 ## SDK ↔ memory-cloud Compatibility
 
-`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.60.0 is checked against memory-cloud up to **0.225.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
+`MIN_SERVER_VERSION` is **0.17.1** and advisory: the SDK never blocks a call on the server version. SDK 0.61.0 is checked against memory-cloud up to **0.231.0**, and a surface newer than the floor carries its own, given in the [compatibility page](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md) section of the release that added it.
 
 | SDK | memory-cloud checked up to | What changed |
 |---|---|---|
+| [0.61.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0610) | 0.231.0 | `list_memories(created_after=, created_before=, observed_after=, observed_before=, event_after=, event_before=)` and `tags`, `context_id`, `delivery_mode`, `event_start`, `event_end`, `measurement_count` on `MemoryListItem`, offset pages in a fixed order (0.231.0); `measurement_count` on `recall`, `reference` and `list_matching` rows (0.230.0); docs for `?strict=1` on the MCP URL, which refuses unlisted tools, and for the refusal of `update_context` on a feed-managed context (0.229.0); `replayed: false` on a first write with observations (0.226.0) |
 | [0.60.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0600) | 0.225.0 | `list_measurement_metrics` and `list_measurements`, `kagura measure metrics` / `list`: what a context has recorded and its single observations; `remember(observations=, idempotency_key=)`: a memory and its observations in one write that can be repeated safely; `source_ref`, the creation source, on `reference` and the memory lists, with a filter there and on the measurement lists, `kagura list --source-ref`; `merge_contexts` counts copied measurements in `merged_observations` (0.225.0) |
 | [0.59.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0590) | 0.214.0 | `origin` on `recall` rows and `reference`: whose record it is when not your own (0.214.0); `BootstrapResponse.questions` (`SleepQuestions`), `SleepReportDetail.withheld`, eight `lane_*` / `bundles_*` counters of `RollbackSummary`, `SearchConfig.sleep_jobs`, `workspace` events in the operation history (0.213.0); `changes_since` takes `"<N>d"`, `UserFactsLaneStats` and the lane caps in `get_context_info`, `argument` / `example` in error `details` (0.212.0) |
 | [0.58.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0580) | 0.211.0 | `ForgetContextMismatch` and `ForgetIdResult.context_mismatch` for a by-id `forget` of a memory in another context, `update_memory` by `memory_id` names the edited memory's context (0.211.0); `--mcp-url` on `resource ingest` / `ingest-batch` / `import` and `secret put` / `rotate` / `grant`, which stop before sending a typed value to a server only a current-directory `.kagura.json` names; `filelock>=4.3.0` in the ingest extras |
 | [0.57.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0570) | 0.210.0 | `restore_memory`, `RestoreMemoryResult` and `kagura restore` (no default context), `restored` events in the change log (0.208.0); `rollback_session`'s `blocked` status and `SessionRollbackBlocked`, the context of each `forget` row (0.209.0); `kagura bootstrap --notices off` for headless runs (0.161.0); docs for `also_current`, `target_superseded_by`, `matched`, the new write hints and Japanese `event_phrase` |
-| [0.56.0](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md#0560) | 0.202.0 | `recall(verbosity="minimal")` and `kagura recall --verbosity minimal`: rows without score, importance and timestamps, a reply without the context fields, `related_tags` and `hint`; `recall`'s `max_chars` from 2,000 (every other call keeps 10,000), `verbosity="full"` under 10,000 refused locally (0.202.0) |
 
 Every release back to 0.13.x, with each surface's floor, how the SDK reads a server version, and the full notes: **[docs/compatibility.md](https://github.com/kagura-ai/kagura-memory-python-sdk/blob/main/docs/compatibility.md)**.
 
@@ -1423,7 +1437,7 @@ the `guardrails` block from `get_context_info`: use it only when hooks deliver
 guardrails (see below).
 
 What `tools/list` shows: since memory-cloud 0.93.0 a bare `/mcp` URL lists the
-`core` profile, the memory loop (22 tools on 0.225.0), and `--tool-profile full`
+`core` profile, the memory loop (22 tools on 0.231.0), and `--tool-profile full`
 lists every tool (77). `google` and its alias `microsoft` (memory-cloud 0.158.0+) list
 the `core` tools without `describe_tools` and `guide`, and `write` (memory-cloud 0.195.0+)
 only `remember`, `remember_batch`, `update_memory` and `forget`, for an agent that only
@@ -1437,7 +1451,13 @@ moved it out of `core`), so add it or use `full`. Unknown names are ignored, and
 is a view, not an authorization boundary: `tools/call` reaches an unlisted tool too,
 and `describe_tools` names what the view leaves out. The google views are the
 exception: `?add_tools=` cannot bring back `describe_tools` and `guide`, and
-`tools/call` refuses both there (`unknown_tool`). `--context` makes that context
+`tools/call` refuses both there (`unknown_tool`). So is a URL that carries `strict=1`
+(memory-cloud 0.229.0+), e.g. `https://…/mcp?tools=recall,reference&strict=1`: there
+`tools/call` refuses every tool the URL does not list (`permission_denied`, `error_code`
+`MCP-STRICT-001`), so an SDK method or CLI command that needs one fails. No flag sets
+it: write it on the MCP URL, which the SDK sends as given. It limits what an agent can
+be talked into calling on that connection, not what the credential may do, and an older
+server ignores it. `--context` makes that context
 the default for tools called without `context_id`, so a session can skip
 `list_contexts`; an explicit `context_id` wins, and the default is checked like one.
 It is a UUID, unlike `--context-id`, which picks the project's hooks and commands.
@@ -1717,11 +1737,12 @@ scope the server lists, `memory:admin` and `memory:delete` included.
 | Tag vocabulary + faceted drill-down (list_tags, `with_tags` over `GET /api/v1/contexts/{id}/tags`) | `KaguraClient` | MCP + REST | API Key |
 | Supersede / memory history (remember `supersedes=`, recall `include_superseded=`, update_memory `dismiss_supersede_candidate=` / `accept_supersede_candidate=`, `supersede_candidate.acceptance` on reference and recall rows) | `KaguraClient` | MCP | API Key |
 | Partial edits and optimistic concurrency (update_memory `add_tags` / `remove_tags` / `details_patch` / `expected_version` → `KaguraVersionConflictError`, reference `version=` / `content_offset=`) | `KaguraClient` | MCP | API Key |
-| Event time (remember / update_memory `observed_at=`, recall `observed_after` / `observed_before` filters, list_memories item `observed_at`) | `KaguraClient` | MCP + REST | API Key |
+| Event time (remember / update_memory `observed_at=`, recall and list_memories `observed_after` / `observed_before`, list_memories item `observed_at`) | `KaguraClient` | MCP + REST | API Key |
 | Write options (remember `dedupe=` / `tags_normalize=` / `verbose=`) and plan headroom notices (`plan_headroom`) | `KaguraClient` | MCP | API Key |
 | Retrieval feedback (feedback) | `KaguraClient` | MCP | API Key |
 | Agent session-state lane (set_state/get_state, TTL; list mode paged with `cursor` / `limit` / `max_chars`) | `KaguraClient` | MCP | API Key |
 | Agent bootstrap (get_agent_bootstrap — one-call session-start rehydration) | `KaguraClient` / `AgentsClient` | MCP + REST | API Key |
+| Memory list by date (list_memories `created_*` / `observed_*` / `event_*` bounds + item `tags` / `context_id` / `delivery_mode` / `event_start` / `event_end` / `measurement_count`) | `KaguraClient` | REST | API Key |
 | Creation source (`source_ref` on reference, list_matching and list_memories; filter there and on the measurement lists) | `KaguraClient` | MCP + REST | API Key |
 | Session start + deterministic lanes (bootstrap, changes_since, list_matching) | `KaguraClient` | MCP | API Key |
 | Batch writes and deletes (remember_batch, forget `memory_ids=`) | `KaguraClient` | MCP | API Key |

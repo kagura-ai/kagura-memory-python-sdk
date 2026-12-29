@@ -195,7 +195,7 @@ def _validate_measurement_value(value: object) -> None:
 
 
 def _iso_arg(value: str | datetime) -> str:
-    """Render a time argument for an MCP tool that takes ISO 8601 strings.
+    """Render a time argument for a tool or route that takes ISO 8601 strings.
 
     A ``datetime`` is serialized with :meth:`datetime.isoformat` — naive means
     UTC to the server, aware keeps its offset (the server normalizes it). A
@@ -369,7 +369,7 @@ class KaguraClient:
                 ``?tools=a,b`` (v0.73.0+) and ``?add_tools=a,b`` (v0.129.0+)
                 choose what ``tools/list`` (:meth:`get_tool_definitions`)
                 returns: a bare URL lists the ``core`` profile on
-                memory-cloud 0.93.0+ (22 tools on 0.225.0, memory-cloud#1849)
+                memory-cloud 0.93.0+ (22 tools on 0.231.0, memory-cloud#1849)
                 and ``?profile=full`` every tool (77). A profile is a view,
                 not an authorization boundary — ``tools/call`` reaches an
                 unlisted tool, so the methods here keep working on a
@@ -389,7 +389,20 @@ class KaguraClient:
                 every profile it is a view, not a permission boundary. On
                 the google views :meth:`recall` makes no learning
                 writes and :meth:`bootstrap` carries no service ``notices``
-                (v0.161.0). ``?context=<uuid>`` (v0.114.0+) names a default
+                (v0.161.0). ``?strict=1`` (v0.229.0+, memory-cloud#3363) holds
+                ``tools/call`` to the view: every method whose tool the URL
+                does not list then raises :class:`KaguraError` with ``code ==
+                "permission_denied"`` and ``details["error_code"] ==
+                "MCP-STRICT-001"`` (on the google views
+                :meth:`describe_tools` and :meth:`guide` too, in place of
+                ``unknown_tool``), and the session stays usable. ``strict=0``
+                is the same as leaving it out; any other value fails
+                ``tools/list`` and refuses every call, with the reason in
+                ``details["url_error"]``. A server before v0.229.0 ignores
+                the parameter, so nothing is refused there. The same
+                credential on another URL is not held to it: use workspace
+                and context roles to restrict a credential.
+                ``?context=<uuid>`` (v0.114.0+) names a default
                 context for tools called without ``context_id``,
                 ``?guardrails=off`` (v0.74.0+) drops the ``guardrails`` block
                 from :meth:`get_context_info` and :meth:`bootstrap`, and
@@ -986,10 +999,14 @@ class KaguraClient:
             written: check ``result["status"]``.
 
             A write with ``observations`` adds ``measurement_ids`` (their
-            ids, in the order given) and, only when it repeats an earlier
-            call, ``replayed: true`` (memory-cloud v0.225.0+, #3345). The ids
-            of a repeat are the first call's: measurement retention may have
-            deleted some, so some of those ids may be gone.
+            ids, in the order given; memory-cloud v0.225.0+, #3345) and
+            ``replayed``: from v0.226.0 (#3351) ``replayed: false`` on a first
+            write and ``replayed: true`` on a repeat, while v0.225.0 sent the
+            key only as ``true``. So test ``result.get("replayed") is True``,
+            not whether the key is there. A write without observations
+            carries neither key. The ids of a repeat are the first call's:
+            measurement retention may have deleted some, so some of those ids
+            may be gone.
 
             From memory-cloud v0.142.0 (#2615) a success may carry
             ``plan_headroom``: one entry per plan dimension at or above 80 %
@@ -1392,6 +1409,19 @@ class KaguraClient:
               write, or a server before v0.214.0, which never sends it: check
               the server version before reading an absent key as the caller's
               own. REST ``/api/v1/memory/*`` replies do not carry it.
+            - Per result and per ``user_facts`` row, ``measurement_count``
+              (v0.230.0+, #3372), in every ``verbosity``: how many
+              measurements are stored with that memory (:meth:`remember`'s
+              ``observations``). Wherever the caller can open the memory's
+              context it is the number of :meth:`list_measurements` rows that
+              name this ``memory_id``. Always positive: the key is absent,
+              never ``0`` or ``None``, when there are none, when the server
+              could not read the counts, and on a server before v0.230.0.
+              :meth:`reference` and :meth:`list_matching` carry it too, and
+              :meth:`list_memories` from v0.231.0; :meth:`recall_nearby`,
+              :meth:`recall_upcoming`, :meth:`load_pinned`, :meth:`explore`,
+              :meth:`bootstrap`, :meth:`get_agent_bootstrap` and the REST
+              recall route do not.
             - Per result, ``folded`` (v0.114.0+, #2123): ``{count,
               memory_ids}`` — judge-verified older versions of the same fact,
               folded under this, the newest, row.
@@ -2894,11 +2924,12 @@ class KaguraClient:
 
         The tool is in the ``full`` profile only, so a bare ``/mcp`` URL
         (``core``) does not list it in ``tools/list``; like every tool it is
-        callable from any URL, which is what this method does. With a
-        workspace-scoped API key only the key's workspace is listed. It
-        answers while the connection's workspace is suspended (the slot gate
-        and the daily MCP call limit do not apply to it), so it is how an
-        account finds a usable workspace then.
+        callable from any URL, which is what this method does, except a URL
+        with ``?strict=1`` that does not list it (memory-cloud v0.229.0+,
+        #3363). With a workspace-scoped API key only the key's workspace is
+        listed. It answers while the connection's workspace is suspended (the
+        slot gate and the daily MCP call limit do not apply to it), so it is
+        how an account finds a usable workspace then.
 
         Returns:
             :class:`~kagura_memory.models.AccountWorkspaceList`:
@@ -3085,15 +3116,18 @@ class KaguraClient:
 
         The list is the view the MCP URL's query selects, not every tool: on
         memory-cloud 0.93.0+ a bare URL lists the ``core`` profile (22 tools
-        on 0.225.0, memory-cloud#1849), ``?profile=full`` lists all of them
+        on 0.231.0, memory-cloud#1849), ``?profile=full`` lists all of them
         (77), ``?add_tools=a,b`` adds names to the profile (v0.129.0+,
         memory-cloud#2354) and ``?tools=a,b`` is an allowlist. A profile is
         a view, not an authorization boundary: a tool left out of the list
         stays callable, so every method of this client works whatever it
         returns — except on the ``?profile=google`` / ``?profile=microsoft``
         views (v0.158.0+), where :meth:`describe_tools` and :meth:`guide`
-        answer ``unknown_tool``. Only :meth:`recall`'s ``explore_hints``
-        depend on the list, and need ``explore`` listed
+        answer ``unknown_tool``, and on a URL with ``?strict=1`` (v0.229.0+,
+        memory-cloud#3363), where every method whose tool is not in this list
+        is refused (``permission_denied``, ``details["error_code"] ==
+        "MCP-STRICT-001"``). Otherwise only :meth:`recall`'s
+        ``explore_hints`` depend on the list, and need ``explore`` listed
         (``?add_tools=explore`` or ``?profile=full``, v0.135.0+).
 
         Returns:
@@ -3208,6 +3242,12 @@ class KaguraClient:
             context merge do not change it; regenerating a key keeps it, a
             client that registers again gets a new one. List a source's
             memories with :meth:`list_matching` or :meth:`list_memories`.
+            ``memory["measurement_count"]`` (v0.230.0+, #3372) is the number
+            of measurements stored with the memory, read as on
+            :meth:`recall`: always positive, absent when there are none. It is
+            on a ``version`` read too, since measurements belong to the memory
+            and not to one of its versions; list them with
+            :meth:`list_measurements`.
             ``memory["search_index"]`` — ``{searchable:
             False, state}`` (memory-cloud v0.186.0+, #3033) — is present only
             while :meth:`recall` cannot find the memory yet: ``state`` is
@@ -4115,8 +4155,10 @@ class KaguraClient:
         view. This method is MCP and takes ``recall``'s exact filter
         vocabulary plus ``details.<key>`` equality, orders by
         ``updated_at`` / ``created_at`` / ``importance`` / ``observed_at``
-        and pages with a cursor. In a private context both list only the
-        caller's own memories.
+        and pages with a cursor. The ``created_*`` / ``observed_*`` /
+        ``event_*`` date bounds mean the same on both (on the REST list from
+        memory-cloud v0.231.0, #3376). In a private context both list only
+        the caller's own memories.
 
         Args:
             context_id: Context UUID.
@@ -4126,6 +4168,7 @@ class KaguraClient:
                 ``{gte|lte|gt|lt}``, ``created_after`` / ``created_before`` /
                 ``updated_after`` / ``updated_before`` (ISO 8601),
                 ``observed_after`` / ``observed_before`` (v0.127.0+),
+                ``event_after`` / ``event_before`` (v0.152.0+),
                 ``source_uri_prefix``, ``trust_tier="trusted"``,
                 ``source_ref`` (v0.225.0+, #3346: the exact ``source_ref`` of
                 a memory, or ``"unknown"`` for memories without a recorded
@@ -4158,7 +4201,10 @@ class KaguraClient:
 
         Returns:
             :class:`~kagura_memory.models.ListMatchingResponse`; call again
-            with ``cursor=result.next_cursor`` while ``result.has_more``.
+            with ``cursor=result.next_cursor`` while ``result.has_more``. A
+            row carries ``measurement_count`` (v0.230.0+, #3372) when
+            measurements are stored with the memory, read as on
+            :meth:`recall`: always positive, absent when there are none.
 
         Raises:
             ValueError: ``max_chars`` is out of range, or ``include_turns``
@@ -4343,6 +4389,13 @@ class KaguraClient:
         v0.158.0+) the tool itself is refused: :class:`KaguraError` with
         ``code == "unknown_tool"``.
 
+        On a URL with ``?strict=1`` (memory-cloud v0.229.0+, #3363) an
+        unlisted tool cannot be called, so the reply names none: ``tools`` is
+        empty, an unlisted name in ``names`` comes back in ``unknown``,
+        ``url`` holds a ``note`` and ``model_extra["strict"]`` is ``True``.
+        A strict URL that does not list ``describe_tools`` refuses this call
+        too (``permission_denied``).
+
         Args:
             query: Case-insensitive substring narrowing the hidden-tool list
                 by name, title or summary.
@@ -4377,7 +4430,9 @@ class KaguraClient:
         error's ``help`` often names a topic (``'Manual: guide(["<tool>"])'``).
         Static text, nothing caller-specific. On the ``?profile=google`` /
         ``?profile=microsoft`` views (memory-cloud v0.158.0+) the tool is
-        refused: :class:`KaguraError` with ``code == "unknown_tool"``.
+        refused: :class:`KaguraError` with ``code == "unknown_tool"``
+        (``"permission_denied"`` with ``?strict=1``, v0.229.0+, as on every
+        strict URL that does not list it).
 
         Args:
             topics: Up to 20 tool names (``"recall"``) or ``"<tool>.<section>"``
@@ -4699,6 +4754,10 @@ class KaguraClient:
     ) -> dict[str, Any]:
         """Update an existing context's settings.
 
+        From memory-cloud v0.229.0 (#3367) a feed-managed context refuses
+        every field, ``store_turns=False`` included, before anything changes
+        (``code == "conflict"``, see Raises); earlier servers wrote the change.
+
         Args:
             context_id: Context UUID to update.
             display_name: Updated human-readable display name.
@@ -4761,7 +4820,10 @@ class KaguraClient:
                 ``store_turns_changed`` (the context changed hands
                 meanwhile), and from v0.193.0 ``store_turns_on`` /
                 ``stored_turns_remain`` when making a context that stores (or
-                still holds) turns public or giving it a resource id;
+                still holds) turns public or giving it a resource id; also
+                ``"conflict"``, with ``details["management_mode"]`` and no
+                ``reason``, for a feed-managed context (``management_mode``
+                is ``feed``, or ``stopping`` on the way to manual operation);
                 ``"permission_denied"`` (not allowed, or an agent
                 credential).
         """
@@ -5643,11 +5705,31 @@ class KaguraClient:
         lon_max: float | None = None,
         include_turns: bool | None = None,
         source_ref: str | None = None,
+        created_after: str | datetime | None = None,
+        created_before: str | datetime | None = None,
+        observed_after: str | datetime | None = None,
+        observed_before: str | datetime | None = None,
+        event_after: str | datetime | None = None,
+        event_before: str | datetime | None = None,
     ) -> MemoryListResponse:
-        """List memories with optional substring, facet, time-window and bbox filters.
+        """List memories with optional substring, facet, date, time-window and bbox filters.
 
         Ordering is newest-first by default; pass ``order_by="trigger_from"`` to
-        sort Time Memories soonest-scheduled first.
+        sort Time Memories soonest-scheduled first. From memory-cloud v0.231.0
+        (#3376) rows with an equal ``created_at`` (or trigger time) have a
+        fixed order, by id, so offset pages neither repeat nor skip them; on
+        an older server their order is not fixed. A memory written or removed
+        between two requests can still shift a page.
+
+        The six date bounds (``created_after`` to ``event_before``; memory-cloud
+        v0.231.0+, #3376) are keyword-only, sent only when not ``None``, and
+        mean what they mean on :meth:`list_matching`: a lower bound is
+        inclusive, an upper bound exclusive, so
+        ``created_after="2026-03-01", created_before="2026-04-01"`` is all of
+        March (UTC). A string goes as given and a ``datetime`` as ISO 8601;
+        the server judges it, and a value it does not read, an empty string
+        included, is ``HTTP 422``. **An older server ignores all six and
+        returns an unfiltered page**: every row's ``tags`` is ``None`` then.
 
         Calls ``GET /api/v1/memory/list``. Without ``context_id`` this returns
         the caller's own memories across all contexts; with ``context_id`` it
@@ -5706,17 +5788,37 @@ class KaguraClient:
                 Keyword-only, sent only when not ``None``; an older server
                 ignores the parameter and returns an **unfiltered** page
                 (every item then reads ``source_ref=None``).
+            created_after: Only memories created at or after this time: an
+                ISO 8601 date (midnight UTC) or datetime, naive is UTC.
+                Server v0.231.0+; an older one returns an **unfiltered** page
+                (``tags`` is ``None`` on its rows), as for the next five.
+            created_before: Only memories created before this time
+                (exclusive); the forms of ``created_after``.
+            observed_after: Only memories whose ``observed_at`` is at or after
+                this bound: a date is the start of that UTC day. A memory
+                without ``observed_at`` never matches.
+            observed_before: Only memories whose ``observed_at`` is before
+                this bound (exclusive); the forms of ``observed_after``.
+            event_after: Only memories whose event ends on or after this day.
+                With ``event_before``: the events whose ``event_start`` to
+                ``event_end`` overlaps the window. A datetime is read as its
+                UTC day. A memory without event dates never matches.
+            event_before: Only memories whose event starts before this day
+                (exclusive); a datetime past midnight UTC includes its own
+                day.
 
         Returns:
             :class:`MemoryListResponse` with ``memories`` (ordered per
-            ``order_by``; newest-first by default; each carrying ``location``
-            when it has one, and ``observed_at`` — when the fact held — on
-            memory-cloud v0.127.0+, #2330), ``total`` (matching rows across
-            all pages), and ``has_more``. This REST route has no
-            ``observed_at`` filter or sort (memory-cloud v0.142.0 accepts
-            ``order_by`` ``created_at`` / ``trigger_from`` only): filter with
-            :meth:`recall`'s ``observed_after`` / ``observed_before``, or the
-            MCP ``list`` tool, which this client does not wrap.
+            ``order_by``; newest-first by default), ``total`` (rows matching
+            every filter, across all pages) and ``has_more``. Each
+            :class:`~kagura_memory.models.MemoryListItem` carries ``location``
+            when it has one, ``observed_at`` — when the fact held — on
+            memory-cloud v0.127.0+ (#2330) and, on v0.231.0+ (#3376),
+            ``tags``, ``context_id``, ``delivery_mode``, ``event_start`` /
+            ``event_end`` and ``measurement_count``. The route sorts by
+            creation or trigger time only: use :meth:`list_matching` to order
+            by ``observed_at`` or ``event_start``, or to filter one context by
+            tags or ``details``.
 
         Raises:
             ValueError: If a bbox bound is non-numeric or out of range — checked
@@ -5725,7 +5827,9 @@ class KaguraClient:
             KaguraAuthError: Authentication failed.
             KaguraConnectionError: Network failure, non-JSON body or non-2xx
                 response — e.g. a ``context_id`` that does not exist or is not
-                accessible surfaces as ``HTTP 404``.
+                accessible surfaces as ``HTTP 404``, whatever the date bounds
+                say, and a date bound the server does not read as ``HTTP 422``
+                (``code == "VAL-001"``, ``details["field"]`` names it).
             KaguraResponseError: The 2xx body does not match
                 :class:`MemoryListResponse` (a server newer than the SDK), with
                 ``operation="KaguraClient.list_memories"``. SDKs before 0.40.0
@@ -5765,6 +5869,16 @@ class KaguraClient:
             params["include_turns"] = include_turns
         if source_ref is not None:
             params["source_ref"] = source_ref
+        for key, date_bound in (
+            ("created_after", created_after),
+            ("created_before", created_before),
+            ("observed_after", observed_after),
+            ("observed_before", observed_before),
+            ("event_after", event_after),
+            ("event_before", event_before),
+        ):
+            if date_bound is not None:
+                params[key] = _iso_arg(date_bound)
         return await self._rest_get(
             "/api/v1/memory/list",
             MemoryListResponse,
